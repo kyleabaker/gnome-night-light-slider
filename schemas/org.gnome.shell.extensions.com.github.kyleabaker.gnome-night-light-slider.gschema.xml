@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8" ?>
-<schemalist>
+<schemalist gettext-domain="gnome-night-light-slider">
   <schema
     id="org.gnome.shell.extensions.com.github.kyleabaker.gnome-night-light-slider"
     path="/org/gnome/shell/extensions/com/github/kyleabaker/gnome-night-light-slider/"
@@ -23,6 +23,8 @@
       <summary>Automatic Active Status Template</summary>
       <description>
         Template string displayed when night light is active in automatic mode.
+        Supports the {time} placeholder for the remaining duration; leave blank
+        to fall back to the default template.
       </description>
     </key>
     <key type="s" name="status-automatic-inactive">
@@ -30,7 +32,8 @@
       <summary>Automatic Inactive Status Template</summary>
       <description>
         Template string displayed when night light is inactive in automatic
-        mode.
+        mode. Supports the {time} placeholder for the remaining duration; leave
+        blank to fall back to the default template.
       </description>
     </key>
     <key type="s" name="status-custom-active">
@@ -38,7 +41,8 @@
       <summary>Custom Active Status Template</summary>
       <description>
         Template string displayed when night light is active in custom schedule
-        mode.
+        mode. Supports the {time} placeholder for the remaining duration; leave
+        blank to fall back to the default template.
       </description>
     </key>
     <key type="s" name="status-custom-inactive">
@@ -46,7 +50,8 @@
       <summary>Custom Inactive Status Template</summary>
       <description>
         Template string displayed when night light is inactive in custom
-        schedule mode.
+        schedule mode. Supports the {time} placeholder for the remaining
+        duration; leave blank to fall back to the default template.
       </description>
     </key>
   </schema>

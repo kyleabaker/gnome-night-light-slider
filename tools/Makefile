@@ -2,6 +2,7 @@
 #
 # Usage:
 #   make -f tools/Makefile          # Builds the zip package (default)
+#   make -f tools/Makefile ci       # Non-mutating CI check, lint, and zip build
 #   make -f tools/Makefile install  # Builds and installs the extension
 #
 # Note: This Makefile expects to be run from the project root directory.
@@ -57,7 +58,7 @@ ZIP_PATH = $(DIST_DIR)/$(ZIPNAME)
 # Targets
 # ---------------------------
 
-.PHONY: all check format lint schemas clean build zip install
+.PHONY: all check format format-check lint schemas clean build zip ci install
 
 all: zip
 
@@ -67,13 +68,18 @@ check:
 		command -v $$cmd >/dev/null 2>&1 || { $(call log_error, "$$cmd is required but not installed."); exit 1; }; \
 	done
 
-# Format code
+# Format code (mutates source files)
 format: check
 	@$(call log_info, "Formatting code...")
 	$(NPM) run format
 
+# Check code formatting without mutating files
+format-check: check
+	@$(call log_info, "Checking code formatting...")
+	$(NPM) run format:check
+
 # Lint code
-lint: format
+lint: check
 	@$(call log_info, "Running lint...")
 	$(NPM) run lint
 
@@ -89,8 +95,7 @@ clean:
 	@$(call log_info, "Clearing dist folder...")
 	rm -rf "$(DIST_DIR)"
 
-# Prepare dist folder
-build: lint schemas clean
+define stage_dist
 	@$(call log_info, Preparing dist folder...)
 	mkdir -p "$(DIST_DIR)"
 	@for path in $(DIST_FILES); do \
@@ -101,12 +106,26 @@ build: lint schemas clean
 			$(call log_warn, $$path does not exist, skipping.); \
 		fi \
 	done
+endef
 
-# Create zip package
-zip: build
+define create_zip
 	@$(call log_info, "Creating zip package...")
 	(cd "$(DIST_DIR)" && $(ZIP) -r "$(ZIPNAME)" . >/dev/null)
 	@$(call log_info, "Packaged as: $(ZIP_PATH)")
+endef
+
+# Prepare dist folder (local developer build: auto-formats before linting)
+build: format lint schemas clean
+	$(stage_dist)
+
+# Create zip package
+zip: build
+	$(create_zip)
+
+# Non-mutating CI target: checks formatting, lints, compiles schemas, and builds zip
+ci: format-check lint schemas clean
+	$(stage_dist)
+	$(create_zip)
 
 # Install and enable extension
 install: zip

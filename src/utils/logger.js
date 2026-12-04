@@ -29,6 +29,22 @@ const PREFIX = '[GnomeNightLightSlider]';
 let _isEnabled = false;
 
 /**
+ * Emit a prefixed log message to the requested console method when logging is enabled.
+ *
+ * @param {'log' | 'debug' | 'info' | 'warn' | 'error'} level
+ * @param {string} message
+ * @param {unknown} [exception=null]
+ */
+function emit(level, message, exception = null) {
+  if (!_isEnabled) return;
+  if (exception !== null) {
+    console[level](`${PREFIX} ${message}:`, exception);
+  } else {
+    console[level](`${PREFIX} ${message}`);
+  }
+}
+
+/**
  * Logger utility object
  */
 export const logger = {
@@ -44,45 +60,26 @@ export const logger = {
   /**
    * @param {string} message
    */
-  log: (message) => {
-    if (!_isEnabled) return;
-    console.log(`${PREFIX} ${message}`);
-  },
+  log: (message) => emit('log', message),
 
   /**
    * @param {string} message
    */
-  debug: (message) => {
-    if (!_isEnabled) return;
-    console.debug(`${PREFIX} ${message}`);
-  },
+  debug: (message) => emit('debug', message),
 
   /**
    * @param {string} message
    */
-  info: (message) => {
-    if (!_isEnabled) return;
-    console.info(`${PREFIX} ${message}`);
-  },
+  info: (message) => emit('info', message),
 
   /**
    * @param {string} message
    */
-  warn: (message) => {
-    if (!_isEnabled) return;
-    console.warn(`${PREFIX} ${message}`);
-  },
+  warn: (message) => emit('warn', message),
 
   /**
    * @param {string} message
    * @param {unknown} [exception]
    */
-  error: (message, exception = null) => {
-    if (!_isEnabled) return;
-    if (exception !== null) {
-      console.error(`${PREFIX} ${message}:`, exception);
-    } else {
-      console.error(`${PREFIX} ${message}`);
-    }
-  },
+  error: (message, exception = null) => emit('error', message, exception),
 };

@@ -27,9 +27,14 @@
 import GLib from 'gi://GLib';
 import System from 'system';
 
+import {
+  ALL_EXTENSION_SETTING_KEYS,
+  TEMPLATE_SETTING_KEYS,
+} from '../src/settings/keys.js';
 import { calculateSunTimes } from '../src/utils/sunCalculator.js';
 import { Temperature } from '../src/utils/temperature.js';
 import { ColorSettings } from '../src/utils/colorSettings.js';
+import { getTranslator } from '../src/utils/i18n.js';
 
 /** Deterministic xorshift32 PRNG for reproducible CI fuzzing. */
 class Rng {
@@ -318,6 +323,46 @@ for (const automatic of [true, false]) {
     `Expected 'Night Light inactive' when disabled (automatic=${automatic}), got "${disabledOut}"`
   );
 }
+
+// Verify shared keys module and i18n translator helper
+check(
+  TEMPLATE_SETTING_KEYS.length === 4 &&
+    ALL_EXTENSION_SETTING_KEYS.length === 6 &&
+    Object.isFrozen(TEMPLATE_SETTING_KEYS) &&
+    Object.isFrozen(ALL_EXTENSION_SETTING_KEYS),
+  'Shared settings key constants mismatch or not frozen'
+);
+
+const fallbackTr = getTranslator(null);
+check(
+  fallbackTr('Night Light') === 'Night Light',
+  'Fallback translator failed'
+);
+const customTr = getTranslator({ gettext: (s) => `[tr:${s}]` });
+check(
+  customTr('Night Light') === '[tr:Night Light]',
+  'Bound translator failed'
+);
+
+// Verify ColorSettings respects translate callback on default/fallback templates
+const trDisabledOut = ColorSettings.getNightLightScheduleStatus(
+  /** @type {any} */ ({
+    get_boolean: () => false,
+    get_double: () => 18.0,
+  }),
+  null,
+  customTr
+);
+check(
+  trDisabledOut === '[tr:Night Light inactive]',
+  `Expected translated fallback, got "${trDisabledOut}"`
+);
+
+ColorSettings.clearLocationCache();
+check(
+  !ColorSettings.hasCachedLocation(),
+  'Expected clearLocationCache() to reset cached location'
+);
 
 if (failures > 0) {
   console.error(`Fuzz suite uncovered ${failures} invariant violations.`);
