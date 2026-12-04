@@ -26,6 +26,7 @@
 import cairo from 'cairo';
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
 import GObject from 'gi://GObject';
 import St from 'gi://St';
 
@@ -69,12 +70,20 @@ export const NlsQuickSettingsItem = GObject.registerClass(
       this._value = VALUE_DEFAULT;
       /** @type {boolean} */
       this._dragging = false;
+      /** @type {Clutter.Grab | null} */
+      this._grab = null;
+      /** @type {number | null} */
+      this._writeTimeoutId = null;
+      /** @type {number | null} */
+      this._pendingTemperature = null;
+      /** @type {number | null} */
+      this._lastWrittenTemp = null;
       /** @type {number} */
       this._cachedWidth = CACHED_WIDTH_DEFAULT;
       /** @type {boolean} */
       this._clicked = false;
 
-      /** @type {Gio.Settings} */
+      /** @type {Gio.Settings | null} */
       this._colorSettings = new Gio.Settings({ schema_id: COLOR_SCHEMA });
 
       /** @type {Gio.Settings | null} */
@@ -92,7 +101,7 @@ export const NlsQuickSettingsItem = GObject.registerClass(
       });
       this._drawingArea.set_style('margin: 4px 16px 8px 16px;');
 
-      // Mouse/Touch interaction handling (accounting for reversed direction)
+      // Mouse/Touch interaction handling (left-to-right progress [0.0 .. 1.0])
       /**
        * @param {Clutter.Actor} actor
        * @param {Clutter.Event} event
@@ -109,11 +118,7 @@ export const NlsQuickSettingsItem = GObject.registerClass(
           1,
           (this._cachedWidth ?? CACHED_WIDTH_DEFAULT) - padding * 2
         );
-        let val = (absX - padding) / usableWidth;
-        val = Math.max(0, Math.min(1, val));
-
-        // Reverse direction mapping
-        val = 1.0 - val;
+        const val = Math.max(0, Math.min(1, (absX - padding) / usableWidth));
 
         if (this._value !== val) {
           this._value = val;
@@ -123,7 +128,12 @@ export const NlsQuickSettingsItem = GObject.registerClass(
       };
 
       this._drawingArea.connect('button-press-event', (actor, event) => {
+        if (event.get_button() !== Clutter.BUTTON_PRIMARY) {
+          return Clutter.EVENT_PROPAGATE;
+        }
         this._dragging = true;
+        this._grab?.dismiss();
+        this._grab = global.stage.grab(actor);
         this._clicked = true;
         this.grab_key_focus();
         this.remove_style_pseudo_class('focus');
@@ -134,6 +144,13 @@ export const NlsQuickSettingsItem = GObject.registerClass(
 
       this._drawingArea.connect('motion-event', (actor, event) => {
         if (this._dragging) {
+          if (!(event.get_state() & Clutter.ModifierType.BUTTON1_MASK)) {
+            this._dragging = false;
+            this._grab?.dismiss();
+            this._grab = null;
+            this._flushPendingTemperatureWrite();
+            return Clutter.EVENT_PROPAGATE;
+          }
           updateValueFromEvent(actor, event);
           return Clutter.EVENT_STOP;
         }
@@ -142,6 +159,9 @@ export const NlsQuickSettingsItem = GObject.registerClass(
 
       this._drawingArea.connect('button-release-event', () => {
         this._dragging = false;
+        this._grab?.dismiss();
+        this._grab = null;
+        this._flushPendingTemperatureWrite();
         return Clutter.EVENT_STOP;
       });
 
@@ -160,17 +180,17 @@ export const NlsQuickSettingsItem = GObject.registerClass(
           this._value !== undefined &&
           (symbol === Clutter.KEY_Left || symbol === Clutter.KEY_Down)
         ) {
-          newVal = Math.min(1, this._value + step);
+          newVal = Math.max(0, this._value - step);
         } else if (
           this._value !== null &&
           this._value !== undefined &&
           (symbol === Clutter.KEY_Right || symbol === Clutter.KEY_Up)
         ) {
-          newVal = Math.max(0, this._value - step);
+          newVal = Math.min(1, this._value + step);
         } else if (symbol === Clutter.KEY_Home) {
-          newVal = 1;
-        } else if (symbol === Clutter.KEY_End) {
           newVal = 0;
+        } else if (symbol === Clutter.KEY_End) {
+          newVal = 1;
         } else {
           return Clutter.EVENT_PROPAGATE;
         }
@@ -212,7 +232,7 @@ export const NlsQuickSettingsItem = GObject.registerClass(
           const padding = 12;
           const usableWidth = Math.max(1, width - padding * 2);
 
-          // 1. Draw Reversed Temperature Gradient Bar
+          // 1. Draw Temperature Gradient Bar
           const inverted = this._isInverted();
           const r1 = inverted ? 0.96 : 0.92;
           const g1 = inverted ? 0.87 : 0.44;
@@ -260,9 +280,8 @@ export const NlsQuickSettingsItem = GObject.registerClass(
           cr.closePath();
           cr.fill();
 
-          // 2. Draw Slider Handle (Thumb) with reversed offset mapping
-          const thumbX =
-            padding + (1.0 - (this._value ?? VALUE_DEFAULT)) * usableWidth;
+          // 2. Draw Slider Handle (Thumb) using direct left-to-right progress
+          const thumbX = padding + (this._value ?? VALUE_DEFAULT) * usableWidth;
           const thumbY = height / 2;
           const thumbRadius = 10;
 
@@ -392,13 +411,11 @@ export const NlsQuickSettingsItem = GObject.registerClass(
      * @returns {boolean}
      */
     _isInverted() {
-      return this._extensionSettings
-        ? !this._extensionSettings?.get_boolean('invert-slider')
-        : true;
+      return Boolean(this._extensionSettings?.get_boolean('invert-slider'));
     }
 
     /**
-     * Handler for slider value changes.
+     * Handler for slider value changes with deduplication and drag write coalescing.
      */
     _onSliderChanged() {
       if (
@@ -412,7 +429,51 @@ export const NlsQuickSettingsItem = GObject.registerClass(
         this._value,
         this._isInverted()
       );
-      this._colorSettings.set_uint(TEMPERATURE_KEY, temperature);
+      if (temperature === this._lastWrittenTemp) {
+        return;
+      }
+
+      this._pendingTemperature = temperature;
+      if (this._dragging) {
+        if (!this._writeTimeoutId) {
+          this._writeTimeoutId = GLib.timeout_add(
+            GLib.PRIORITY_DEFAULT,
+            16,
+            () => {
+              this._writeTimeoutId = null;
+              this._flushPendingTemperatureWrite();
+              return GLib.SOURCE_REMOVE;
+            }
+          );
+        }
+      } else {
+        this._flushPendingTemperatureWrite();
+      }
+    }
+
+    /**
+     * Flush any queued temperature write to GSettings if it differs from the current value.
+     */
+    _flushPendingTemperatureWrite() {
+      if (this._writeTimeoutId) {
+        GLib.Source.remove(this._writeTimeoutId);
+        this._writeTimeoutId = null;
+      }
+      if (this._pendingTemperature === null || !this._colorSettings) {
+        return;
+      }
+
+      const temperature = this._pendingTemperature;
+      this._pendingTemperature = null;
+      if (
+        temperature !== this._lastWrittenTemp &&
+        this._colorSettings.get_uint(TEMPERATURE_KEY) !== temperature
+      ) {
+        this._lastWrittenTemp = temperature;
+        this._colorSettings.set_uint(TEMPERATURE_KEY, temperature);
+      } else {
+        this._lastWrittenTemp = temperature;
+      }
     }
 
     /**
@@ -428,6 +489,7 @@ export const NlsQuickSettingsItem = GObject.registerClass(
       const temperature = this._colorSettings.get_uint(TEMPERATURE_KEY);
       if (!temperature) return;
 
+      this._lastWrittenTemp = temperature;
       const val = Temperature.normalize(temperature, this._isInverted());
       if (Math.abs(this._value - val) > 0.0001) {
         this._syncing = true;
@@ -441,6 +503,17 @@ export const NlsQuickSettingsItem = GObject.registerClass(
      * Disconnect all signal handlers and destroy widgets.
      */
     destroy() {
+      this._dragging = false;
+      this._grab?.dismiss();
+      this._grab = null;
+
+      if (this._writeTimeoutId) {
+        GLib.Source.remove(this._writeTimeoutId);
+        this._writeTimeoutId = null;
+      }
+      this._pendingTemperature = null;
+      this._lastWrittenTemp = null;
+
       this._settingsConnections?.forEach(({ emitter, id }) => {
         try {
           emitter?.disconnect(id);
@@ -484,7 +557,7 @@ export const NlsQuickSettingsItem = GObject.registerClass(
         this._drawingArea = null;
       }
 
-      this._colorSettings = undefined;
+      this._colorSettings = null;
       this._extensionSettings = null;
 
       super.destroy();

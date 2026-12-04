@@ -34,6 +34,7 @@ const AUTOMATIC_KEY = 'night-light-schedule-automatic';
 const START_KEY = 'night-light-schedule-from';
 const END_KEY = 'night-light-schedule-to';
 const LOCATION_SCHEMA = 'org.gnome.system.location';
+const MAX_TEMPLATE_LENGTH = 160;
 
 /** @type {{ lat: number, lon: number } | null} */
 let _cachedGeoclueLocation = null;
@@ -153,8 +154,18 @@ export class ColorSettings {
         return false;
       }
 
-      if (loc) {
-        _cachedGeoclueLocation = loc;
+      if (
+        loc &&
+        typeof loc.lat === 'number' &&
+        typeof loc.lon === 'number' &&
+        Number.isFinite(loc.lat) &&
+        Number.isFinite(loc.lon) &&
+        loc.lat >= -90 &&
+        loc.lat <= 90 &&
+        loc.lon >= -180 &&
+        loc.lon <= 180
+      ) {
+        _cachedGeoclueLocation = { lat: loc.lat, lon: loc.lon };
         logger.debug('GeoClue: Location cache updated.');
         if (typeof onUpdated === 'function') {
           onUpdated();
@@ -198,8 +209,9 @@ export class ColorSettings {
         try {
           if (extensionSettings.settings_schema?.has_key(prefKey)) {
             const customVal = extensionSettings.get_string(prefKey);
-            if (customVal && customVal.trim() !== '') {
-              return customVal;
+            const sanitized = customVal?.replace(/[\r\n\0]+/g, ' ').trim();
+            if (sanitized) {
+              return sanitized.slice(0, MAX_TEMPLATE_LENGTH);
             }
           }
         } catch {
@@ -211,10 +223,27 @@ export class ColorSettings {
       ][/** @type {any} */ (state)];
     };
 
+    /**
+     * Normalize an hour double into [0, 24), falling back to a default if non-finite.
+     *
+     * @param {number} hour
+     * @param {number} fallback
+     * @returns {number}
+     */
+    const normHour = (hour, fallback) =>
+      typeof hour === 'number' && Number.isFinite(hour)
+        ? ((hour % 24) + 24) % 24
+        : fallback;
+
     try {
       // 1. Read core Night Light GSettings states
       enabled = colorSettings.get_boolean(ENABLE_KEY);
       automatic = colorSettings.get_boolean(AUTOMATIC_KEY);
+
+      if (!enabled) {
+        const template = resolveTemplate('fallback', 'inactive');
+        return formatTemplate(template, {});
+      }
 
       // Default fallback schedule times (6:00 PM sunset / 6:00 AM sunrise)
       let start = 18.0;
@@ -223,31 +252,33 @@ export class ColorSettings {
       if (automatic) {
         // 2. Automatic mode: Resolve schedule dynamically via GeoClue coordinates & Sun calculation
         try {
-          const schemaSource = Gio.SettingsSchemaSource.get_default();
-          if (schemaSource?.lookup(LOCATION_SCHEMA, true)) {
-            const locSettings = new Gio.Settings({ schema: LOCATION_SCHEMA });
-            const isLocationEnabled = locSettings.get_boolean('enabled');
+          const isLocationEnabled = ColorSettings.isLocationServiceEnabled();
 
-            if (isLocationEnabled && _cachedGeoclueLocation) {
-              // Valid location service enabled and cached coordinates available
-              const sunTimes = calculateSunTimes(
-                _cachedGeoclueLocation.lat,
-                _cachedGeoclueLocation.lon
-              );
-              start = sunTimes.sunset;
-              end = sunTimes.sunrise;
-              logger.debug(
-                `Using dynamic sun times -> Sunset: ${start.toFixed(2)}, Sunrise: ${end.toFixed(2)}`
-              );
-            } else {
-              // Fallback triggered: Location services disabled or coordinates not yet cached
-              logger.log(
-                `Automatic schedule falling back to default hours (18:00 / 06:00). Reason: isLocationEnabled=${isLocationEnabled}, hasCachedLocation=${!!_cachedGeoclueLocation}`
-              );
+          if (
+            isLocationEnabled &&
+            _cachedGeoclueLocation &&
+            Number.isFinite(_cachedGeoclueLocation.lat) &&
+            Number.isFinite(_cachedGeoclueLocation.lon)
+          ) {
+            // Valid location service enabled and cached coordinates available
+            const sunTimes = calculateSunTimes(
+              _cachedGeoclueLocation.lat,
+              _cachedGeoclueLocation.lon
+            );
+            if (sunTimes.sunrise === 0.0 && sunTimes.sunset === 24.0) {
+              // Polar day: 24-hour daylight with no sunset transition today
+              const template = resolveTemplate('fallback', 'inactive');
+              return formatTemplate(template, {});
             }
+            start = normHour(sunTimes.sunset, 18.0);
+            end = normHour(sunTimes.sunrise, 6.0);
+            logger.debug(
+              `Using dynamic sun times -> Sunset: ${start.toFixed(2)}, Sunrise: ${end.toFixed(2)}`
+            );
           } else {
+            // Fallback triggered: Location services disabled or coordinates not yet cached
             logger.log(
-              `Location schema '${LOCATION_SCHEMA}' not found; using default schedule hours.`
+              `Automatic schedule falling back to default hours (18:00 / 06:00). Reason: isLocationEnabled=${isLocationEnabled}, hasCachedLocation=${!!_cachedGeoclueLocation}`
             );
           }
         } catch (/** @type {any} */ e) {
@@ -261,20 +292,22 @@ export class ColorSettings {
       } else {
         // 3. Custom schedule mode: Retrieve user-configured start and end times from GSettings
         try {
-          start = colorSettings.get_double(START_KEY);
+          start = normHour(colorSettings.get_double(START_KEY), 18.0);
         } catch {
           // Keep default if key read fails
         }
 
         try {
-          end = colorSettings.get_double(END_KEY);
+          end = normHour(colorSettings.get_double(END_KEY), 6.0);
         } catch {
           // Keep default if key read fails
         }
       }
 
       // 4. Check if custom schedule is configured as a manual toggle (start and end times are identical)
-      const isManual = !automatic && Math.abs(start - end) < 0.001;
+      const hourDiff = Math.abs(start - end);
+      const circularDiff = Math.min(hourDiff, 24 - hourDiff);
+      const isManual = !automatic && circularDiff < 0.001;
       if (isManual) {
         const template = resolveTemplate(
           'manual',
@@ -292,8 +325,8 @@ export class ColorSettings {
           ? currentHours >= start && currentHours < end
           : currentHours >= start || currentHours < end;
 
-      let diffHours = (active ? end : start) - currentHours;
-      if (diffHours < 0) diffHours += 24;
+      const rawDiff = (active ? end : start) - currentHours;
+      const diffHours = ((rawDiff % 24) + 24) % 24;
 
       const totalMinutes = Math.round(diffHours * 60);
       const hours = Math.floor(totalMinutes / 60);
