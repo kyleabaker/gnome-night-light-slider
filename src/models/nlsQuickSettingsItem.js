@@ -35,8 +35,6 @@ import { Theme } from '../utils/theme.js';
 
 const COLOR_SCHEMA = 'org.gnome.settings-daemon.plugins.color';
 const TEMPERATURE_KEY = 'night-light-temperature';
-const EXTENSION_SCHEMA_ID =
-  'org.gnome.shell.extensions.com.github.kyleabaker.gnome-night-light-slider';
 
 const VALUE_DEFAULT = 0.5;
 const CACHED_WIDTH_DEFAULT = 200;
@@ -79,25 +77,11 @@ export const NlsQuickSettingsItem = GObject.registerClass(
       /** @type {Gio.Settings} */
       this._colorSettings = new Gio.Settings({ schema_id: COLOR_SCHEMA });
 
-      const schemaDir = extension?.dir.get_child('schemas');
-      let schemaSource = null;
-      if (schemaDir) {
-        schemaSource = Gio.SettingsSchemaSource.new_from_directory(
-          schemaDir.get_path() || '',
-          Gio.SettingsSchemaSource.get_default(),
-          false
-        );
-      }
-      const schema = schemaSource?.lookup(EXTENSION_SCHEMA_ID, true);
-      if (schema) {
-        this._extensionSettings = new Gio.Settings({
-          settings_schema: schema,
-        });
-      } else {
-        this._extensionSettings = new Gio.Settings({
-          schema_id: EXTENSION_SCHEMA_ID,
-        });
-      }
+      /** @type {Gio.Settings | null} */
+      this._extensionSettings =
+        extension && typeof extension.getSettings === 'function'
+          ? extension.getSettings()
+          : null;
 
       // Create interactive drawing area
       this._drawingArea = new St.DrawingArea({
@@ -220,122 +204,126 @@ export const NlsQuickSettingsItem = GObject.registerClass(
         const cr = area.get_context();
         if (!cr) return;
 
-        const barHeight = 8;
-        const barY = (height - barHeight) / 2;
-        const padding = 12;
-        const usableWidth = Math.max(1, width - padding * 2);
+        try {
+          if (width <= 0 || height <= 0) return;
 
-        // 1. Draw Reversed Temperature Gradient Bar
-        const inverted = this._isInverted();
-        const r1 = inverted ? 0.96 : 0.92;
-        const g1 = inverted ? 0.87 : 0.44;
-        const b1 = inverted ? 0.68 : 0.01;
+          const barHeight = 8;
+          const barY = (height - barHeight) / 2;
+          const padding = 12;
+          const usableWidth = Math.max(1, width - padding * 2);
 
-        const r2 = inverted ? 0.92 : 0.96;
-        const g2 = inverted ? 0.44 : 0.87;
-        const b2 = inverted ? 0.01 : 0.68;
+          // 1. Draw Reversed Temperature Gradient Bar
+          const inverted = this._isInverted();
+          const r1 = inverted ? 0.96 : 0.92;
+          const g1 = inverted ? 0.87 : 0.44;
+          const b1 = inverted ? 0.68 : 0.01;
 
-        const pat = new cairo.LinearGradient(padding, 0, width - padding, 0);
-        pat.addColorStopRGB(0, r1, g1, b1);
-        pat.addColorStopRGB(1, r2, g2, b2);
+          const r2 = inverted ? 0.92 : 0.96;
+          const g2 = inverted ? 0.44 : 0.87;
+          const b2 = inverted ? 0.01 : 0.68;
 
-        cr.setSource(pat);
-        const radius = 4;
-        cr.newPath();
-        cr.arc(
-          width - padding - radius,
-          barY + radius,
-          radius,
-          -Math.PI / 2,
-          0
-        );
-        cr.arc(
-          width - padding - radius,
-          barY + barHeight - radius,
-          radius,
-          0,
-          Math.PI / 2
-        );
-        cr.arc(
-          padding + radius,
-          barY + barHeight - radius,
-          radius,
-          Math.PI / 2,
-          Math.PI
-        );
-        cr.arc(
-          padding + radius,
-          barY + radius,
-          radius,
-          Math.PI,
-          (3 * Math.PI) / 2
-        );
-        cr.closePath();
-        cr.fill();
+          const pat = new cairo.LinearGradient(padding, 0, width - padding, 0);
+          pat.addColorStopRGB(0, r1, g1, b1);
+          pat.addColorStopRGB(1, r2, g2, b2);
 
-        // 2. Draw Slider Handle (Thumb) with reversed offset mapping
-        const thumbX =
-          padding + (1.0 - (this._value ?? VALUE_DEFAULT)) * usableWidth;
-        const thumbY = height / 2;
-        const thumbRadius = 10;
-
-        // Thumb shadow / outer ring
-        cr.setSourceRGBA(0, 0, 0, 0.15);
-        cr.arc(thumbX, thumbY + 1, thumbRadius, 0, 2 * Math.PI);
-        cr.fill();
-
-        // Thumb fill
-        cr.setSourceRGB(0.98, 0.98, 0.98);
-        cr.arc(thumbX, thumbY, thumbRadius, 0, 2 * Math.PI);
-        cr.fill();
-
-        // Thumb border
-        cr.setSourceRGBA(0, 0, 0, 0.2);
-        cr.setLineWidth(1);
-        cr.arc(thumbX, thumbY, thumbRadius, 0, 2 * Math.PI);
-        cr.stroke();
-
-        // 3. Dynamic Theme Accent Focus Outline (Drawn ONLY when focused via keyboard)
-        const hasKeyboardFocus =
-          !this._clicked &&
-          (this.has_style_pseudo_class('focus') || this.has_key_focus?.());
-        if (hasKeyboardFocus) {
-          const [r, g, b, a] = Theme.getThemeAccentColor(this);
-          cr.setSourceRGBA(r, g, b, a);
-          cr.setLineWidth(2.0);
+          cr.setSource(pat);
+          const radius = 4;
           cr.newPath();
-          const boxRadius = 6;
-          const bx = 1.0;
-          const by = 1.0;
-          const bw = width - 2;
-          const bh = height - 2;
-          cr.arc(bw - boxRadius, by + boxRadius, boxRadius, -Math.PI / 2, 0);
           cr.arc(
-            bw - boxRadius,
-            by + bh - boxRadius,
-            boxRadius,
+            width - padding - radius,
+            barY + radius,
+            radius,
+            -Math.PI / 2,
+            0
+          );
+          cr.arc(
+            width - padding - radius,
+            barY + barHeight - radius,
+            radius,
             0,
             Math.PI / 2
           );
           cr.arc(
-            bx + boxRadius,
-            by + bh - boxRadius,
-            boxRadius,
+            padding + radius,
+            barY + barHeight - radius,
+            radius,
             Math.PI / 2,
             Math.PI
           );
           cr.arc(
-            bx + boxRadius,
-            by + boxRadius,
-            boxRadius,
+            padding + radius,
+            barY + radius,
+            radius,
             Math.PI,
             (3 * Math.PI) / 2
           );
           cr.closePath();
-          cr.stroke();
-        }
+          cr.fill();
 
-        cr.$dispose();
+          // 2. Draw Slider Handle (Thumb) with reversed offset mapping
+          const thumbX =
+            padding + (1.0 - (this._value ?? VALUE_DEFAULT)) * usableWidth;
+          const thumbY = height / 2;
+          const thumbRadius = 10;
+
+          // Thumb shadow / outer ring
+          cr.setSourceRGBA(0, 0, 0, 0.15);
+          cr.arc(thumbX, thumbY + 1, thumbRadius, 0, 2 * Math.PI);
+          cr.fill();
+
+          // Thumb fill
+          cr.setSourceRGB(0.98, 0.98, 0.98);
+          cr.arc(thumbX, thumbY, thumbRadius, 0, 2 * Math.PI);
+          cr.fill();
+
+          // Thumb border
+          cr.setSourceRGBA(0, 0, 0, 0.2);
+          cr.setLineWidth(1);
+          cr.arc(thumbX, thumbY, thumbRadius, 0, 2 * Math.PI);
+          cr.stroke();
+
+          // 3. Dynamic Theme Accent Focus Outline (Drawn ONLY when focused via keyboard)
+          const hasKeyboardFocus =
+            !this._clicked &&
+            (this.has_style_pseudo_class('focus') || this.has_key_focus?.());
+          if (hasKeyboardFocus) {
+            const [r, g, b, a] = Theme.getThemeAccentColor(this);
+            cr.setSourceRGBA(r, g, b, a);
+            cr.setLineWidth(2.0);
+            cr.newPath();
+            const boxRadius = 6;
+            const bx = 1.0;
+            const by = 1.0;
+            const bw = width - 2;
+            const bh = height - 2;
+            cr.arc(bw - boxRadius, by + boxRadius, boxRadius, -Math.PI / 2, 0);
+            cr.arc(
+              bw - boxRadius,
+              by + bh - boxRadius,
+              boxRadius,
+              0,
+              Math.PI / 2
+            );
+            cr.arc(
+              bx + boxRadius,
+              by + bh - boxRadius,
+              boxRadius,
+              Math.PI / 2,
+              Math.PI
+            );
+            cr.arc(
+              bx + boxRadius,
+              by + boxRadius,
+              boxRadius,
+              Math.PI,
+              (3 * Math.PI) / 2
+            );
+            cr.closePath();
+            cr.stroke();
+          }
+        } finally {
+          cr.$dispose();
+        }
       });
 
       // Ensure it has no prior parent before adding
@@ -346,21 +334,21 @@ export const NlsQuickSettingsItem = GObject.registerClass(
       this.add_child(this._drawingArea);
 
       // Connect settings changes
-      this._settingsConnections.push(
-        {
-          emitter: this._colorSettings,
-          id: this._colorSettings.connect(`changed::${TEMPERATURE_KEY}`, () =>
-            this._sync()
-          ),
-        },
-        {
+      this._settingsConnections.push({
+        emitter: this._colorSettings,
+        id: this._colorSettings.connect(`changed::${TEMPERATURE_KEY}`, () =>
+          this._sync()
+        ),
+      });
+      if (this._extensionSettings) {
+        this._settingsConnections.push({
           emitter: this._extensionSettings,
           id: this._extensionSettings.connect('changed::invert-slider', () => {
             this._drawingArea?.queue_repaint();
             this._sync();
           }),
-        }
-      );
+        });
+      }
 
       // Dynamically queue repaint whenever system accent color changes
       try {

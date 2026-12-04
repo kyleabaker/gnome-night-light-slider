@@ -27,7 +27,9 @@ import { Extension } from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import { NlsSystemIndicator } from './src/models/nlsSystemIndicator.js';
+import { ColorSettings } from './src/utils/colorSettings.js';
 import { logger } from './src/utils/logger.js';
+import { Theme } from './src/utils/theme.js';
 
 /** @typedef {import('gi://St')} St */
 /** @typedef {import('gi://Gio')} Gio */
@@ -122,5 +124,9 @@ export default class NightLightSliderGnomeExtension extends Extension {
       this._indicator.destroy();
       this._indicator = null;
     }
+
+    ColorSettings.clearLocationCache();
+    Theme.destroy();
+    logger.setEnabled(false);
   }
 }

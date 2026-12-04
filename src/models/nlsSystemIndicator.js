@@ -77,10 +77,10 @@ export const NlsSystemIndicator = GObject.registerClass(
     }
 
     /**
-     * Try to locate and replace the stock night light toggle.
+     * Perform a single non-retrying attempt to locate and replace the stock night light toggle.
      * @returns {boolean} true if successful, false if stock toggle is not yet available.
      */
-    _tryReplaceStockToggle() {
+    _attemptReplaceOnce() {
       const quickSettings = Main.panel.statusArea?.quickSettings;
       this._stockNightLight = quickSettings?._nightLight;
 
@@ -112,25 +112,29 @@ export const NlsSystemIndicator = GObject.registerClass(
         }
       }
 
-      // Stop polling after 50 attempts (~50 idle cycles)
-      if (this._retryCount >= 50) {
-        return false;
+      return false;
+    }
+
+    /**
+     * Try to locate and replace the stock night light toggle, scheduling a single idle polling
+     * source (up to 50 idle cycles) if the stock toggle is not yet available.
+     * @returns {boolean} true if replaced immediately, false if deferred to idle polling.
+     */
+    _tryReplaceStockToggle() {
+      if (this._attemptReplaceOnce()) {
+        return true;
       }
-      this._retryCount++;
 
       if (!this._initId) {
         this._initId = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
-          this._initId = 0;
+          this._retryCount++;
 
-          if (this._tryReplaceStockToggle()) {
+          if (this._attemptReplaceOnce() || this._retryCount >= 50) {
+            this._initId = 0;
             return GLib.SOURCE_REMOVE;
           }
 
-          if (this._retryCount < 50) {
-            return GLib.SOURCE_CONTINUE;
-          }
-
-          return GLib.SOURCE_REMOVE;
+          return GLib.SOURCE_CONTINUE;
         });
       }
 
