@@ -76,6 +76,12 @@ export const NlsQuickMenuToggle = GObject.registerClass(
       this._timeoutId = null;
       /** @type {number|null} */
       this._pauseTimeoutId = null;
+      /** @type {Gio.Cancellable | null} */
+      this._locationCancellable = new Gio.Cancellable();
+      /** @type {number|null} */
+      this._locationRetryTimeoutId = null;
+      /** @type {boolean} */
+      this._locationLookupInProgress = false;
       /** @type {number} */
       this._pauseSecondsRemaining = 0;
       /** @type {boolean} */
@@ -114,25 +120,10 @@ export const NlsQuickMenuToggle = GObject.registerClass(
 
       this._sliderSection = new PopupMenu.PopupMenuSection();
 
-      // Init color settings GeoClue Location cache with startup retries if GeoClue isn't ready yet on clean login
-      const tryInitLocation = async (retries = 3, delaySec = 5) => {
-        const success = await ColorSettings.updateLocationCache(() => {
-          if (this._statusLabel && this._settings && !this._pauseTimeoutId) {
-            this._statusLabel.text = ColorSettings.getNightLightScheduleStatus(
-              this._settings,
-              this._extensionSettings
-            );
-          }
-        });
-
-        if (!success && retries > 0) {
-          GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, delaySec, () => {
-            void tryInitLocation(retries - 1, delaySec * 2);
-            return GLib.SOURCE_REMOVE;
-          });
-        }
-      };
-      void tryInitLocation();
+      // Init color settings GeoClue Location cache only when Night Light, Automatic schedule, and Location Services are enabled
+      if (ColorSettings.shouldQueryLocation(this._settings)) {
+        void this._initLocationCache();
+      }
 
       this._statusLabel = new St.Label({
         text: ColorSettings.getNightLightScheduleStatus(
@@ -216,6 +207,24 @@ export const NlsQuickMenuToggle = GObject.registerClass(
             ) {
               this._cancelPause();
               return;
+            }
+            if (
+              (key === ENABLE_KEY ||
+                key === 'night-light-schedule-automatic') &&
+              !ColorSettings.hasCachedLocation() &&
+              !this._locationRetryTimeoutId &&
+              !this._locationLookupInProgress &&
+              ColorSettings.shouldQueryLocation(this._settings)
+            ) {
+              void this._initLocationCache();
+            } else if (
+              (key === ENABLE_KEY ||
+                key === 'night-light-schedule-automatic') &&
+              !ColorSettings.shouldQueryLocation(this._settings) &&
+              this._locationRetryTimeoutId
+            ) {
+              GLib.Source.remove(this._locationRetryTimeoutId);
+              this._locationRetryTimeoutId = null;
             }
             if (this._statusLabel && !this._pauseTimeoutId && this._settings) {
               this._statusLabel.text =
@@ -332,6 +341,55 @@ export const NlsQuickMenuToggle = GObject.registerClass(
     }
 
     /**
+     * Asynchronously populate GeoClue location cache with cancellable exponential backoff retries.
+     *
+     * @param {number} [retries=3]
+     * @param {number} [delaySec=5]
+     * @returns {Promise<void>}
+     */
+    async _initLocationCache(retries = 3, delaySec = 5) {
+      if (
+        !this._locationCancellable ||
+        this._locationCancellable.is_cancelled() ||
+        !ColorSettings.shouldQueryLocation(this._settings)
+      ) {
+        return;
+      }
+
+      this._locationLookupInProgress = true;
+      let success;
+      try {
+        success = await ColorSettings.updateLocationCache(() => {
+          this.updateStatus();
+        }, this._locationCancellable);
+      } finally {
+        this._locationLookupInProgress = false;
+      }
+
+      if (
+        !success &&
+        retries > 0 &&
+        this._locationCancellable &&
+        !this._locationCancellable.is_cancelled() &&
+        ColorSettings.shouldQueryLocation(this._settings)
+      ) {
+        if (this._locationRetryTimeoutId) {
+          GLib.Source.remove(this._locationRetryTimeoutId);
+          this._locationRetryTimeoutId = null;
+        }
+        this._locationRetryTimeoutId = GLib.timeout_add_seconds(
+          GLib.PRIORITY_DEFAULT,
+          delaySec,
+          () => {
+            this._locationRetryTimeoutId = null;
+            void this._initLocationCache(retries - 1, delaySec * 2);
+            return GLib.SOURCE_REMOVE;
+          }
+        );
+      }
+    }
+
+    /**
      * External trigger called by system indicator when preferences change.
      */
     updateStatus() {
@@ -433,6 +491,16 @@ export const NlsQuickMenuToggle = GObject.registerClass(
      * Clean up bindings, popup menus, sections, timers, and GSettings references.
      */
     destroy() {
+      if (this._locationCancellable) {
+        this._locationCancellable.cancel();
+        this._locationCancellable = null;
+      }
+
+      if (this._locationRetryTimeoutId) {
+        GLib.Source.remove(this._locationRetryTimeoutId);
+        this._locationRetryTimeoutId = null;
+      }
+
       if (this._pauseTimeoutId) {
         GLib.Source.remove(this._pauseTimeoutId);
         this._pauseTimeoutId = null;

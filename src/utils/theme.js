@@ -58,6 +58,16 @@ export class Theme {
   static _accentProvider = null;
 
   /**
+   * Destroy the hidden stage accent provider widget on extension disable.
+   */
+  static destroy() {
+    if (Theme._accentProvider) {
+      Theme._accentProvider.destroy();
+      Theme._accentProvider = null;
+    }
+  }
+
+  /**
    * Dynamically extracts the active theme accent color from the stylesheet.
    * @param {St.Widget} [contextWidget] - Any widget currently on the stage
    * @returns {number[]} [r, g, b, a] normalized to 0.0 - 1.0
@@ -70,9 +80,11 @@ export class Theme {
           style_class: 'night-light-accent-provider',
           visible: false, // Hidden from view, but still processed by shell
         });
+      }
 
-        // CRITICAL: The widget MUST be attached to the stage hierarchy
-        // so GNOME Shell's CSS engine computes its theme node.
+      // CRITICAL: The widget MUST be attached to the stage hierarchy
+      // so GNOME Shell's CSS engine computes its theme node.
+      if (!Theme._accentProvider.get_parent()) {
         const stage = contextWidget?.get_stage?.() || global.stage;
         if (stage) {
           stage.add_child(Theme._accentProvider);
@@ -224,7 +236,10 @@ export class Theme {
       if (typeof St?.Settings?.get === 'function') {
         const stSettings = St.Settings.get();
         const accentEnum = stSettings.accent_color;
-        if (accentEnum !== undefined && ACCENT_ENUM_MAP[accentEnum]) {
+        if (
+          accentEnum !== undefined &&
+          Object.hasOwn(ACCENT_ENUM_MAP, accentEnum)
+        ) {
           return ACCENT_ENUM_MAP[accentEnum];
         }
       }
@@ -242,7 +257,7 @@ export class Theme {
       const colorKey = /** @type {keyof typeof ACCENT_COLOR_MAP} */ (
         themeAccentColor
       );
-      if (colorKey && ACCENT_COLOR_MAP[colorKey]) {
+      if (colorKey && Object.hasOwn(ACCENT_COLOR_MAP, colorKey)) {
         return ACCENT_COLOR_MAP[colorKey];
       }
     } catch {

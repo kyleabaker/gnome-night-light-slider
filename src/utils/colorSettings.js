@@ -77,32 +77,99 @@ function formatTemplate(template, values) {
 
 export class ColorSettings {
   /**
+   * Clear any cached GeoClue coordinates from memory (e.g. on extension disable).
+   */
+  static clearLocationCache() {
+    _cachedGeoclueLocation = null;
+  }
+
+  /**
+   * Check whether a GeoClue location is currently cached in memory.
+   *
+   * @returns {boolean}
+   */
+  static hasCachedLocation() {
+    return _cachedGeoclueLocation !== null;
+  }
+
+  /**
+   * Check whether GNOME Location Services (`org.gnome.system.location`) are enabled.
+   *
+   * @returns {boolean}
+   */
+  static isLocationServiceEnabled() {
+    try {
+      const schemaSource = Gio.SettingsSchemaSource.get_default();
+      const schemaObj = schemaSource?.lookup(LOCATION_SCHEMA, true);
+      if (!schemaObj) {
+        return false;
+      }
+      const locSettings = new Gio.Settings({ settings_schema: schemaObj });
+      return locSettings.get_boolean('enabled');
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Determine whether GeoClue location queries are permitted by user preferences:
+   * Night Light enabled, Automatic schedule active, and Location Services enabled.
+   *
+   * @param {Gio.Settings | null} colorSettings
+   * @returns {boolean}
+   */
+  static shouldQueryLocation(colorSettings) {
+    if (!colorSettings) {
+      return false;
+    }
+    try {
+      const enabled = colorSettings.get_boolean(ENABLE_KEY);
+      const automatic = colorSettings.get_boolean(AUTOMATIC_KEY);
+      return enabled && automatic && ColorSettings.isLocationServiceEnabled();
+    } catch {
+      return false;
+    }
+  }
+
+  /**
    * Call this asynchronously during extension startup or periodically
    * to keep the location cache fresh.
    *
    * @param {(() => void)?} [onUpdated] Optional callback triggered upon successful cache update
+   * @param {Gio.Cancellable | null} [cancellable] Optional cancellable aborted on extension disable
    * @returns {Promise<boolean>}
    */
-  static async updateLocationCache(onUpdated = null) {
+  static async updateLocationCache(onUpdated = null, cancellable = null) {
+    if (
+      cancellable?.is_cancelled() ||
+      !ColorSettings.isLocationServiceEnabled()
+    ) {
+      return false;
+    }
+
     try {
-      const loc = await getGeoclueLocation();
+      const loc = await getGeoclueLocation(cancellable);
+      if (cancellable?.is_cancelled()) {
+        return false;
+      }
+
       if (loc) {
         _cachedGeoclueLocation = loc;
-        logger.log(
-          `GeoClue: Location cache successfully updated to (lat: ${loc.lat}, lon: ${loc.lon})`
-        );
+        logger.debug('GeoClue: Location cache updated.');
         if (typeof onUpdated === 'function') {
           onUpdated();
         }
         return true;
       } else {
-        logger.log(
+        logger.debug(
           'GeoClue: Location returned null or invalid path, cache left unchanged.'
         );
         return false;
       }
     } catch (e) {
-      logger.error('Failed to update location cache:', e);
+      if (!cancellable?.is_cancelled()) {
+        logger.error('Failed to update location cache:', e);
+      }
       return false;
     }
   }
@@ -169,8 +236,8 @@ export class ColorSettings {
               );
               start = sunTimes.sunset;
               end = sunTimes.sunrise;
-              logger.log(
-                `Using dynamic sun times from coordinates (lat: ${_cachedGeoclueLocation.lat}, lon: ${_cachedGeoclueLocation.lon}) -> Sunset: ${start.toFixed(2)}, Sunrise: ${end.toFixed(2)}`
+              logger.debug(
+                `Using dynamic sun times -> Sunset: ${start.toFixed(2)}, Sunrise: ${end.toFixed(2)}`
               );
             } else {
               // Fallback triggered: Location services disabled or coordinates not yet cached
