@@ -103,6 +103,7 @@ export default class NightLightSliderGnomeExtension extends Extension {
     if (!this._indicator && Main.panel.statusArea.quickSettings) {
       this._indicator = new NlsSystemIndicator(this);
       Main.panel.statusArea.quickSettings.addExternalIndicator(this._indicator);
+      this._indicator.startStockReplacement();
     }
   }
 

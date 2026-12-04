@@ -41,8 +41,8 @@ export const NlsSystemIndicator = GObject.registerClass(
     _retryCount = 0;
 
     /**
-     * Initialize indicator, locate the stock night light toggle position, insert custom toggle at that exact position,
-     * and hide the stock toggle.
+     * Initialize indicator and register custom toggle item.
+     * Stock toggle replacement must be started after `addExternalIndicator()` mounts the toggle.
      * @param {import('@girs/gnome-shell/extensions/extension').Extension | any} [extension] - Reference to main extension instance.
      */
     _init(extension) {
@@ -50,17 +50,24 @@ export const NlsSystemIndicator = GObject.registerClass(
       this._extension = extension;
 
       this.quickToggle = new NlsQuickMenuToggle(extension);
-      // FIXME: pushing this.quickToggle generates a warning. Removing it breaks quickSettings toggle. Warning:
-      // clutter_actor_insert_child_below: assertion 'child->priv->parent == NULL' failed
       this.quickSettingsItems.push(this.quickToggle);
 
+      /** @type {any} */
       this._stockNightLight = null;
+      /** @type {any} */
+      this._stockActor = null;
+      /** @type {any} */
       this._stockParent = null;
+      /** @type {boolean | null} */
+      this._prevStockVisible = null;
+      /** @type {boolean | null} */
+      this._prevActorVisible = null;
+      /** @type {number} */
+      this._stockVisibleSignalId = 0;
+      /** @type {number} */
+      this._stockActorVisibleSignalId = 0;
       this._initId = 0;
       this._retryCount = 0;
-
-      // Attempt immediate replacement, with fallback polling if shell is still starting up
-      this._tryReplaceStockToggle();
     }
 
     /**
@@ -82,32 +89,80 @@ export const NlsSystemIndicator = GObject.registerClass(
      */
     _attemptReplaceOnce() {
       const quickSettings = Main.panel.statusArea?.quickSettings;
-      this._stockNightLight = quickSettings?._nightLight;
+      const stockNightLight = quickSettings?._nightLight;
 
-      if (this._stockNightLight) {
-        this._stockNightLight.visible = false;
+      if (stockNightLight) {
+        const stockActor = stockNightLight.quickSettingsItems?.[0];
+        const stockParent = stockActor?.get_parent();
 
-        const stockActor = this._stockNightLight.quickSettingsItems?.[0];
-        if (stockActor) {
-          stockActor.visible = false;
+        if (stockActor && stockParent) {
+          const children = stockParent.get_children();
+          const stockIndex = children.indexOf(stockActor);
 
-          this._stockParent = stockActor.get_parent();
-          if (this._stockParent) {
-            const children = this._stockParent.get_children();
-            const stockIndex = children.indexOf(stockActor);
+          if (stockIndex !== -1 && this.quickToggle) {
+            this._stockNightLight = stockNightLight;
+            this._stockActor = stockActor;
+            this._stockParent = stockParent;
 
-            if (stockIndex !== -1 && this.quickToggle) {
-              const currentParent = this.quickToggle.get_parent();
+            this._prevStockVisible = stockNightLight.visible;
+            this._prevActorVisible = stockActor.visible;
+
+            stockNightLight.visible = false;
+            stockActor.visible = false;
+
+            if (typeof stockNightLight.connectObject === 'function') {
+              stockNightLight.connectObject(
+                'notify::visible',
+                () => {
+                  if (stockNightLight.visible) {
+                    stockNightLight.visible = false;
+                  }
+                },
+                this
+              );
+            } else {
+              this._stockVisibleSignalId = stockNightLight.connect(
+                'notify::visible',
+                () => {
+                  if (stockNightLight.visible) {
+                    stockNightLight.visible = false;
+                  }
+                }
+              );
+            }
+
+            if (typeof stockActor.connectObject === 'function') {
+              stockActor.connectObject(
+                'notify::visible',
+                () => {
+                  if (stockActor.visible) {
+                    stockActor.visible = false;
+                  }
+                },
+                this
+              );
+            } else {
+              this._stockActorVisibleSignalId = stockActor.connect(
+                'notify::visible',
+                () => {
+                  if (stockActor.visible) {
+                    stockActor.visible = false;
+                  }
+                }
+              );
+            }
+
+            const currentParent = this.quickToggle.get_parent();
+            if (currentParent === stockParent) {
+              stockParent.set_child_at_index(this.quickToggle, stockIndex);
+            } else {
               if (currentParent) {
                 currentParent.remove_child(this.quickToggle);
               }
-
-              this._stockParent.insert_child_at_index(
-                this.quickToggle,
-                stockIndex
-              );
-              return true;
+              stockParent.insert_child_at_index(this.quickToggle, stockIndex);
             }
+
+            return true;
           }
         }
       }
@@ -116,11 +171,12 @@ export const NlsSystemIndicator = GObject.registerClass(
     }
 
     /**
-     * Try to locate and replace the stock night light toggle, scheduling a single idle polling
-     * source (up to 50 idle cycles) if the stock toggle is not yet available.
+     * Locate and replace the stock night light toggle after this indicator has been mounted
+     * via `addExternalIndicator()`, scheduling a single idle polling source (up to 50 idle cycles)
+     * if the stock toggle is not yet available.
      * @returns {boolean} true if replaced immediately, false if deferred to idle polling.
      */
-    _tryReplaceStockToggle() {
+    startStockReplacement() {
       if (this._attemptReplaceOnce()) {
         return true;
       }
@@ -151,13 +207,45 @@ export const NlsSystemIndicator = GObject.registerClass(
       }
 
       if (this._stockNightLight) {
-        const stockActor = this._stockNightLight.quickSettingsItems?.[0];
-        if (stockActor) {
-          stockActor.visible = true;
+        if (typeof this._stockNightLight.disconnectObject === 'function') {
+          this._stockNightLight.disconnectObject(this);
+        } else if (this._stockVisibleSignalId) {
+          this._stockNightLight.disconnect(this._stockVisibleSignalId);
+          this._stockVisibleSignalId = 0;
         }
-        this._stockNightLight.visible = true;
-        this._stockNightLight = null;
       }
+
+      if (this._stockActor) {
+        if (typeof this._stockActor.disconnectObject === 'function') {
+          this._stockActor.disconnectObject(this);
+        } else if (this._stockActorVisibleSignalId) {
+          this._stockActor.disconnect(this._stockActorVisibleSignalId);
+          this._stockActorVisibleSignalId = 0;
+        }
+      }
+
+      if (this._stockActor) {
+        if (this._prevActorVisible !== null) {
+          this._stockActor.visible = this._prevActorVisible;
+        }
+        if (typeof this._stockActor._sync === 'function') {
+          this._stockActor._sync();
+        }
+      }
+
+      if (this._stockNightLight) {
+        if (this._prevStockVisible !== null) {
+          this._stockNightLight.visible = this._prevStockVisible;
+        }
+        if (typeof this._stockNightLight._sync === 'function') {
+          this._stockNightLight._sync();
+        }
+      }
+
+      this._stockNightLight = null;
+      this._stockActor = null;
+      this._prevStockVisible = null;
+      this._prevActorVisible = null;
 
       if (this._stockParent && this.quickToggle) {
         if (this.quickToggle.get_parent() === this._stockParent) {
@@ -167,6 +255,8 @@ export const NlsSystemIndicator = GObject.registerClass(
       }
 
       this.quickSettingsItems.forEach((item) => item.destroy());
+      this.quickToggle = null;
+      this._extension = null;
       super.destroy();
     }
   }

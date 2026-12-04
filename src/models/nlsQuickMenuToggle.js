@@ -27,13 +27,12 @@ import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import GObject from 'gi://GObject';
+import Pango from 'gi://Pango';
 import St from 'gi://St';
-import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as QuickSettings from 'resource:///org/gnome/shell/ui/quickSettings.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
 import { ColorSettings } from '../utils/colorSettings.js';
-import { logger } from '../utils/logger.js';
 import { NlsQuickSettingsItem } from './nlsQuickSettingsItem.js';
 
 const COLOR_SCHEMA = 'org.gnome.settings-daemon.plugins.color';
@@ -67,8 +66,6 @@ export const NlsQuickMenuToggle = GObject.registerClass(
 
       this._extension = extension;
       /** @type {any} */
-      this._binding = null;
-      /** @type {any} */
       this._settingsConnections = [];
       /** @type {any} */
       this._extensionSettingsConnections = [];
@@ -97,7 +94,7 @@ export const NlsQuickMenuToggle = GObject.registerClass(
           ? extension.getSettings()
           : null;
 
-      this._binding = this._settings.bind(
+      this._settings.bind(
         ENABLE_KEY,
         this,
         'checked',
@@ -133,6 +130,8 @@ export const NlsQuickMenuToggle = GObject.registerClass(
         style_class: 'popup-menu-item-subtitle nls-status-lbl',
         x_align: Clutter.ActorAlign.START,
       });
+      this._statusLabel.clutter_text.single_line_mode = true;
+      this._statusLabel.clutter_text.ellipsize = Pango.EllipsizeMode.END;
 
       this._nightLightSlider = new NlsQuickSettingsItem({ extension });
 
@@ -205,7 +204,7 @@ export const NlsQuickMenuToggle = GObject.registerClass(
               this._settings?.get_boolean(ENABLE_KEY) &&
               this._pauseTimeoutId
             ) {
-              this._cancelPause();
+              this._cancelPause(false);
               return;
             }
             if (
@@ -267,14 +266,14 @@ export const NlsQuickMenuToggle = GObject.registerClass(
         GLib.PRIORITY_DEFAULT,
         30,
         () => {
-          if (this._statusLabel && this._settings && !this._pauseTimeoutId) {
-            this._statusLabel.text = ColorSettings.getNightLightScheduleStatus(
-              this._settings,
-              this._extensionSettings
-            );
-            return GLib.SOURCE_CONTINUE;
+          if (!this._statusLabel || !this._settings) {
+            this._timeoutId = null;
+            return GLib.SOURCE_REMOVE;
           }
-          return GLib.SOURCE_REMOVE;
+          if (!this._pauseTimeoutId) {
+            this.updateStatus();
+          }
+          return GLib.SOURCE_CONTINUE;
         }
       );
 
@@ -311,33 +310,10 @@ export const NlsQuickMenuToggle = GObject.registerClass(
       }
       this.menu.addMenuItem(separator);
 
-      this._settingsAction = this.menu.addAction(_('Display Settings'), () => {
-        Main.panel.statusArea.quickSettings?.menu.close();
-        Main.overview.hide();
-
-        try {
-          Gio.AppInfo.launch_default_for_uri_async(
-            'gnome-control-center://display',
-            null,
-            null,
-            (_source, result) => {
-              try {
-                Gio.AppInfo.launch_default_for_uri_finish(result);
-              } catch {
-                let appInfo = Gio.AppInfo.create_from_commandline(
-                  'gnome-control-center display',
-                  'Display Settings',
-                  Gio.AppInfoCreateFlags.NONE
-                );
-                let context = global.create_app_launch_context(0, -1);
-                appInfo.launch([], context);
-              }
-            }
-          );
-        } catch (/** @type {any} */ e) {
-          logger.error(`Failed to launch settings panel: ${e.message}`);
-        }
-      });
+      this._settingsAction = this.menu.addSettingsAction(
+        _('Display Settings'),
+        'gnome-display-panel.desktop'
+      );
     }
 
     /**
@@ -408,13 +384,16 @@ export const NlsQuickMenuToggle = GObject.registerClass(
      * @param {St.Button} selectedBtn
      */
     _startPause(totalSeconds, selectedBtn) {
+      const wasAlreadyPaused = this._pauseTimeoutId !== null;
       if (this._pauseTimeoutId) {
         GLib.Source.remove(this._pauseTimeoutId);
         this._pauseTimeoutId = null;
       }
 
-      this._originalStateBeforePause =
-        this._settings?.get_boolean(ENABLE_KEY) || false;
+      if (!wasAlreadyPaused) {
+        this._originalStateBeforePause =
+          this._settings?.get_boolean(ENABLE_KEY) || false;
+      }
       this._settings?.set_boolean(ENABLE_KEY, false);
 
       for (const item of this._pauseButtons) {
@@ -436,6 +415,7 @@ export const NlsQuickMenuToggle = GObject.registerClass(
         () => {
           this._pauseSecondsRemaining = (this._pauseSecondsRemaining ?? 0) - 1;
           if (this._pauseSecondsRemaining <= 0) {
+            this._pauseTimeoutId = null;
             this._cancelPause();
             return GLib.SOURCE_REMOVE;
           }
@@ -460,18 +440,22 @@ export const NlsQuickMenuToggle = GObject.registerClass(
     }
 
     /**
-     * Cancel pause and restore original state.
+     * Cancel pause and optionally restore original state.
+     *
+     * @param {boolean} [restoreOriginal=true]
      */
-    _cancelPause() {
+    _cancelPause(restoreOriginal = true) {
       if (this._pauseTimeoutId) {
         GLib.Source.remove(this._pauseTimeoutId);
         this._pauseTimeoutId = null;
       }
 
-      this._settings?.set_boolean(
-        ENABLE_KEY,
-        this._originalStateBeforePause || false
-      );
+      if (restoreOriginal) {
+        this._settings?.set_boolean(
+          ENABLE_KEY,
+          this._originalStateBeforePause || false
+        );
+      }
 
       for (const item of this._pauseButtons) {
         item.btn.checked = false;
@@ -479,12 +463,7 @@ export const NlsQuickMenuToggle = GObject.registerClass(
       this._activePauseButton = null;
       this._pauseCountdownLabel?.hide();
 
-      if (this._statusLabel && this._settings) {
-        this._statusLabel.text = ColorSettings.getNightLightScheduleStatus(
-          this._settings,
-          this._extensionSettings
-        );
-      }
+      this.updateStatus();
     }
 
     /**
@@ -501,6 +480,7 @@ export const NlsQuickMenuToggle = GObject.registerClass(
         this._locationRetryTimeoutId = null;
       }
 
+      const wasPaused = Boolean(this._pauseTimeoutId);
       if (this._pauseTimeoutId) {
         GLib.Source.remove(this._pauseTimeoutId);
         this._pauseTimeoutId = null;
@@ -515,10 +495,7 @@ export const NlsQuickMenuToggle = GObject.registerClass(
         this.menu.close();
       }
 
-      if (this._binding) {
-        this._binding.unbind();
-        this._binding = null;
-      }
+      Gio.Settings.unbind(this, 'checked');
 
       this._settingsConnections.forEach((/** @type {any} */ id) => {
         if (this._settings) {
@@ -533,6 +510,13 @@ export const NlsQuickMenuToggle = GObject.registerClass(
         }
       });
       this._extensionSettingsConnections = [];
+
+      if (wasPaused) {
+        this._settings?.set_boolean(
+          ENABLE_KEY,
+          this._originalStateBeforePause || false
+        );
+      }
 
       if (this._statusLabel) {
         this._statusLabel.destroy();

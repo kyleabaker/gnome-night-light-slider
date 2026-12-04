@@ -13,7 +13,9 @@
       <default>false</default>
       <summary>Invert Slider Direction</summary>
       <description>
-        Invert slider behavior so sliding right increases redshift.
+        Default direction places warmer temperatures (higher redshift) on the
+        left and cooler temperatures on the right. Enable to invert the slider
+        so sliding right increases redshift.
       </description>
     </key>
     <key type="s" name="status-automatic-active">

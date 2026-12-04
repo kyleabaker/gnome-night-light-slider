@@ -32,21 +32,29 @@
  */
 export function calculateSunTimes(latitude, longitude, date = new Date()) {
   // Input sanitization / fallback guards
-  if (typeof latitude !== 'number' || Number.isNaN(latitude)) latitude = 0;
-  if (typeof longitude !== 'number' || Number.isNaN(longitude)) longitude = 0;
-  if (!(date instanceof Date) || Number.isNaN(date.getTime()))
+  if (typeof latitude !== 'number' || !Number.isFinite(latitude)) latitude = 0;
+  if (typeof longitude !== 'number' || !Number.isFinite(longitude))
+    longitude = 0;
+  if (!(date instanceof Date) || !Number.isFinite(date.getTime()))
     date = new Date();
 
-  // Clamp latitudes to prevent extreme math breakdown
+  // Clamp coordinates to valid geodetic bounds
   latitude = Math.max(-90, Math.min(90, latitude));
   longitude = Math.max(-180, Math.min(180, longitude));
 
   const rad = Math.PI / 180;
   const deg = 180 / Math.PI;
+  /** @param {number} x */
+  const mod360 = (x) => ((x % 360) + 360) % 360;
+  /** @param {number} x */
+  const mod24 = (x) => ((x % 24) + 24) % 24;
 
-  const start = new Date(date.getFullYear(), 0, 0);
-  const diff = date.getTime() - start.getTime();
-  const dayOfYear = Math.floor(diff / (1000 * 60 * 60 * 24));
+  // Compute day-of-year in UTC to avoid DST 1-hour transitions shifting Math.floor by -1 day
+  const utcDate = Date.UTC(date.getFullYear(), date.getMonth(), date.getDate());
+  const utcYearStart = Date.UTC(date.getFullYear(), 0, 0);
+  const dayOfYear = Math.floor(
+    (utcDate - utcYearStart) / (1000 * 60 * 60 * 24)
+  );
 
   const zenith = 90.833 * rad; // Accounts for atmospheric refraction & solar radius
   const latRad = latitude * rad;
@@ -60,12 +68,11 @@ export function calculateSunTimes(latitude, longitude, date = new Date()) {
     const t = dayOfYear + ((isSunrise ? 6 : 18) - lngHour) / 24;
     const M = 0.9856 * t - 3.289; // Mean anomaly
 
-    let L =
-      M + 1.916 * Math.sin(M * rad) + 0.02 * Math.sin(2 * M * rad) + 282.634;
-    L = (L + 360) % 360; // True longitude
+    const L = mod360(
+      M + 1.916 * Math.sin(M * rad) + 0.02 * Math.sin(2 * M * rad) + 282.634
+    ); // True longitude
 
-    let RA = deg * Math.atan(0.91764 * Math.tan(L * rad));
-    RA = (RA + 360) % 360;
+    let RA = mod360(deg * Math.atan(0.91764 * Math.tan(L * rad)));
 
     const Lquadrant = Math.floor(L / 90) * 90;
     const RAquadrant = Math.floor(RA / 90) * 90;
@@ -81,8 +88,8 @@ export function calculateSunTimes(latitude, longitude, date = new Date()) {
         ? Number.NaN
         : (Math.cos(zenith) - sinDec * Math.sin(latRad)) / denominator;
 
-    // Handle Polar night, Midnight sun, or NaN (poles/division by zero)
-    if (Number.isNaN(cosH) || cosH > 1) return isSunrise ? 6.0 : 18.0;
+    // Handle Polar night, Midnight sun, or non-finite values (poles/division by zero)
+    if (!Number.isFinite(cosH) || cosH > 1) return isSunrise ? 6.0 : 18.0;
     if (cosH < -1) return isSunrise ? 0.0 : 24.0;
 
     const H = isSunrise
@@ -90,10 +97,10 @@ export function calculateSunTimes(latitude, longitude, date = new Date()) {
       : (deg * Math.acos(cosH)) / 15;
     const T = H + RA - 0.06571 * t - 6.622;
 
-    let UT = (T - lngHour + 24) % 24;
+    const UT = mod24(T - lngHour);
     const tzOffsetHours = -date.getTimezoneOffset() / 60;
 
-    return (UT + tzOffsetHours + 24) % 24;
+    return mod24(UT + tzOffsetHours);
   }
 
   return {

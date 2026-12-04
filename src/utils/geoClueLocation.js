@@ -247,7 +247,11 @@ export async function getGeoclueLocation(cancellable = null) {
       typeof lat !== 'number' ||
       typeof lon !== 'number' ||
       !Number.isFinite(lat) ||
-      !Number.isFinite(lon)
+      !Number.isFinite(lon) ||
+      lat < -90 ||
+      lat > 90 ||
+      lon < -180 ||
+      lon > 180
     ) {
       return null;
     }

@@ -39,26 +39,36 @@ export class Temperature {
   static TEMP_RANGE = this.MAX_TEMP - this.MIN_TEMP;
 
   /**
-   * Normalize temperature to a value between 0 and 1
+   * Normalize temperature to a clamped value in [0, 1].
+   * Default (`inverted = false`): 0 = warmest (MIN_TEMP / high redshift), 1 = coolest (MAX_TEMP).
+   * Inverted (`inverted = true`): 0 = coolest (MAX_TEMP), 1 = warmest (MIN_TEMP / sliding right increases redshift).
    *
    * @param {number} temp
    * @param {boolean} [inverted=false]
    * @returns {number}
    */
   static normalize(temp, inverted = false) {
-    const ratio = (temp - this.MIN_TEMP) / this.TEMP_RANGE;
-    return inverted ? ratio : 1 - ratio;
+    if (typeof temp !== 'number' || !Number.isFinite(temp)) {
+      return 0.5;
+    }
+    const clamped = Math.max(this.MIN_TEMP, Math.min(this.MAX_TEMP, temp));
+    const ratio = (clamped - this.MIN_TEMP) / this.TEMP_RANGE;
+    return inverted ? 1 - ratio : ratio;
   }
 
   /**
-   * Denormalize value between 0 and 1 to actual temperature
+   * Denormalize a value in [0, 1] to an integer Kelvin temperature in [MIN_TEMP, MAX_TEMP].
    *
    * @param {number} value
    * @param {boolean} [inverted=false]
    * @returns {number}
    */
   static denormalize(value, inverted = false) {
-    const val = inverted ? value : 1 - value;
+    const safeVal =
+      typeof value === 'number' && Number.isFinite(value)
+        ? Math.max(0, Math.min(1, value))
+        : 0.5;
+    const val = inverted ? 1 - safeVal : safeVal;
     return Math.round(val * this.TEMP_RANGE + this.MIN_TEMP);
   }
 }
