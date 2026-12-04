@@ -30,6 +30,8 @@ import * as QuickSettings from 'resource:///org/gnome/shell/ui/quickSettings.js'
 
 import { NlsQuickMenuToggle } from './nlsQuickMenuToggle.js';
 
+const MAX_REPLACE_RETRIES = 50;
+
 /**
  * @class NlsSystemIndicator
  * @brief System indicator that mounts the custom split-menu toggle button into the Quick Settings menu
@@ -44,12 +46,13 @@ export const NlsSystemIndicator = GObject.registerClass(
      * Initialize indicator and register custom toggle item.
      * Stock toggle replacement must be started after `addExternalIndicator()` mounts the toggle.
      * @param {import('@girs/gnome-shell/extensions/extension').Extension | any} [extension] - Reference to main extension instance.
+     * @param {import('gi://Gio').default.Settings | null} [extensionSettings] - Shared extension GSettings instance.
      */
-    _init(extension) {
+    _init(extension, extensionSettings = null) {
       super._init();
       this._extension = extension;
 
-      this.quickToggle = new NlsQuickMenuToggle(extension);
+      this.quickToggle = new NlsQuickMenuToggle(extension, extensionSettings);
       this.quickSettingsItems.push(this.quickToggle);
 
       /** @type {any} */
@@ -68,19 +71,6 @@ export const NlsSystemIndicator = GObject.registerClass(
       this._stockActorVisibleSignalId = 0;
       this._initId = 0;
       this._retryCount = 0;
-    }
-
-    /**
-     * Refresh status label on the toggle when preference templates change.
-     */
-    updateStatus() {
-      if (
-        this.quickToggle &&
-        typeof (/** @type {any} */ (this.quickToggle).updateStatus) ===
-          'function'
-      ) {
-        /** @type {any} */ (this.quickToggle).updateStatus();
-      }
     }
 
     /**
@@ -185,7 +175,10 @@ export const NlsSystemIndicator = GObject.registerClass(
         this._initId = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
           this._retryCount++;
 
-          if (this._attemptReplaceOnce() || this._retryCount >= 50) {
+          if (
+            this._attemptReplaceOnce() ||
+            this._retryCount >= MAX_REPLACE_RETRIES
+          ) {
             this._initId = 0;
             return GLib.SOURCE_REMOVE;
           }
@@ -255,6 +248,7 @@ export const NlsSystemIndicator = GObject.registerClass(
       }
 
       this.quickSettingsItems.forEach((item) => item.destroy());
+      this.quickSettingsItems.splice(0);
       this.quickToggle = null;
       this._extension = null;
       super.destroy();

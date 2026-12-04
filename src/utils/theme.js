@@ -27,6 +27,11 @@ import Gio from 'gi://Gio';
 import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
+import {
+  ACCENT_COLOR_KEY,
+  DESKTOP_INTERFACE_SCHEMA,
+} from '../settings/keys.js';
+
 const ACCENT_COLOR_MAP = {
   blue: [53 / 255, 132 / 255, 228 / 255, 1.0], // #3584e4 (GNOME default)
   teal: [48 / 255, 130 / 255, 128 / 255, 1.0], // #308280
@@ -57,14 +62,40 @@ export class Theme {
   /** @type {St.Widget | null} */
   static _accentProvider = null;
 
+  /** @type {Gio.Settings | null} */
+  static _interfaceSettings = null;
+
   /**
-   * Destroy the hidden stage accent provider widget on extension disable.
+   * Resolve the active St.ThemeContext for the stage hosting `actor` (or `global.stage`).
+   *
+   * @param {any} [actor]
+   * @returns {St.ThemeContext | null}
+   */
+  static getThemeContext(actor = null) {
+    try {
+      const stage =
+        typeof global !== 'undefined' && global.stage
+          ? global.stage
+          : actor?.get_stage?.() || null;
+
+      if (stage && typeof St.ThemeContext?.get_for_stage === 'function') {
+        return St.ThemeContext.get_for_stage(stage);
+      }
+    } catch {
+      // Stage or theme context unavailable
+    }
+    return null;
+  }
+
+  /**
+   * Destroy the hidden stage accent provider widget and cached settings on extension disable.
    */
   static destroy() {
     if (Theme._accentProvider) {
       Theme._accentProvider.destroy();
       Theme._accentProvider = null;
     }
+    Theme._interfaceSettings = null;
   }
 
   /**
@@ -122,19 +153,7 @@ export class Theme {
   static getThemeAccentColorFallbacks(contextWidget) {
     // 1. Primary: Extract directly from active St.ThemeContext (GNOME Shell native accent color)
     try {
-      let stage = null;
-      if (typeof global !== 'undefined') {
-        stage = global.stage;
-      } else if (typeof contextWidget?.get_stage === 'function') {
-        stage = contextWidget.get_stage();
-      }
-
-      let themeContext = null;
-      if (stage && typeof St.ThemeContext?.get_for_stage === 'function') {
-        themeContext = St.ThemeContext.get_for_stage(stage);
-      } else if (typeof St.ThemeContext === 'function') {
-        themeContext = new St.ThemeContext();
-      }
+      const themeContext = Theme.getThemeContext(contextWidget);
 
       if (themeContext && typeof themeContext.get_accent_color === 'function') {
         const [accentColor] = themeContext.get_accent_color();
@@ -161,7 +180,7 @@ export class Theme {
 
     // 2. Secondary: Inspect current theme node for outline or box-shadow color
     try {
-      if (typeof contextWidget.get_theme_node === 'function') {
+      if (typeof contextWidget?.get_theme_node === 'function') {
         const themeNode = contextWidget.get_theme_node();
         if (themeNode) {
           const shadow =
@@ -249,10 +268,17 @@ export class Theme {
 
     // 5. Quinary: Check desktop interface GSettings key
     try {
-      const interfaceSettings = new Gio.Settings({
-        schema_id: 'org.gnome.desktop.interface',
-      });
-      const themeAccentColor = interfaceSettings.get_string('accent-color');
+      if (!Theme._interfaceSettings) {
+        const schemaSource = Gio.SettingsSchemaSource.get_default();
+        const schemaObj = schemaSource?.lookup(DESKTOP_INTERFACE_SCHEMA, true);
+        if (schemaObj) {
+          Theme._interfaceSettings = new Gio.Settings({
+            settings_schema: schemaObj,
+          });
+        }
+      }
+      const themeAccentColor =
+        Theme._interfaceSettings?.get_string(ACCENT_COLOR_KEY);
       // Assert that this string is a valid key of ACCENT_COLOR_MAP
       const colorKey = /** @type {keyof typeof ACCENT_COLOR_MAP} */ (
         themeAccentColor

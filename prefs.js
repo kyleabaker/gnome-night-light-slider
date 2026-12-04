@@ -24,244 +24,171 @@
 'use strict';
 
 import Adw from 'gi://Adw';
+import Gio from 'gi://Gio';
 import Gtk from 'gi://Gtk';
-import Gio from 'gi://Gio'; // eslint-disable-line no-unused-vars
 
 import { ExtensionPreferences } from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';
 
-import { createSettingsData } from './src/settings/data.js';
+import {
+  ALL_EXTENSION_SETTING_KEYS,
+  ENABLE_LOGGING_KEY,
+  INVERT_SLIDER_KEY,
+  STATUS_AUTOMATIC_ACTIVE_KEY,
+  STATUS_AUTOMATIC_INACTIVE_KEY,
+  STATUS_CUSTOM_ACTIVE_KEY,
+  STATUS_CUSTOM_INACTIVE_KEY,
+} from './src/settings/keys.js';
+import { getTranslator } from './src/utils/i18n.js';
 
-/** @typedef {import('gi://Adw')} Adw */
-/** @typedef {import('gi://Gtk')} Gtk */
-/** @typedef {import('gi://GObject')} GObject */
-/** @typedef {import('gi://Gio')} Gio */
-/** @typedef {import('./src/settings/data.js').SettingsData} SettingsData */
-/** @typedef {import('./src/settings/data.js').SettingItem} SettingItem */
+const DEFAULT_WINDOW_WIDTH = 750;
+const DEFAULT_WINDOW_HEIGHT = 620;
 
 /**
  * Preferences window for GNOME Night Light Slider
  */
 export default class Prefs extends ExtensionPreferences {
-  /** @type {Gtk.Switch | null} */
-  enableLoggingSwitch = null;
-
-  /** @type {Gtk.Switch | null} */
-  invertSliderSwitch = null;
-
-  /** @type {Adw.EntryRow | null} */
-  autoActiveEntry = null;
-
-  /** @type {Adw.EntryRow | null} */
-  autoInactiveEntry = null;
-
-  /** @type {Adw.EntryRow | null} */
-  customActiveEntry = null;
-
-  /** @type {Adw.EntryRow | null} */
-  customInactiveEntry = null;
-
   /**
    * Fill preferences window
    *
    * @param {Adw.PreferencesWindow} window
    */
   async fillPreferencesWindow(window) {
+    const _ = getTranslator(this);
     const settings = this.getSettings();
-    const settingsData = createSettingsData(settings);
 
-    const width = 750;
-    const height = 620;
-    window.set_default_size(width, height);
+    window.set_default_size(DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT);
 
-    const page = Adw.PreferencesPage.new();
-    page.set_title('GNOME Night Light Slider');
+    const page = new Adw.PreferencesPage({
+      title: _('GNOME Night Light Slider'),
+    });
 
     // Settings group 1: General (Logging & Slider Inversion)
-    const group1 = Adw.PreferencesGroup.new();
-    group1.set_title('General');
-    group1.set_description(
-      'Configure extension behavior and slider orientation.'
+    const generalGroup = new Adw.PreferencesGroup({
+      title: _('General'),
+      description: _('Configure extension behavior and slider orientation.'),
+    });
+
+    this._addSwitchRow(
+      generalGroup,
+      settings,
+      ENABLE_LOGGING_KEY,
+      _('Enable Logging'),
+      _('Write diagnostic messages to the system journal.')
     );
 
-    this.enableLoggingSwitch = this.addBooleanSwitch(
-      group1,
-      'Enable Logging',
-      settingsData.ENABLE_LOGGING
+    this._addSwitchRow(
+      generalGroup,
+      settings,
+      INVERT_SLIDER_KEY,
+      _('Invert Slider Direction'),
+      _('Slide right to increase warmth (redshift).')
     );
 
-    this.invertSliderSwitch = this.addBooleanSwitch(
-      group1,
-      'Invert Slider Direction',
-      settingsData.INVERT_SLIDER
-    );
-
-    page.add(group1);
+    page.add(generalGroup);
 
     // Settings group 2: Status Message Templates
-    const group2 = Adw.PreferencesGroup.new();
-    group2.set_title('Status Templates');
-    group2.set_description(
-      'Customize status bar text. You can use {time} as a dynamic placeholder.'
+    const templatesGroup = new Adw.PreferencesGroup({
+      title: _('Status Templates'),
+      description: _(
+        'Customize status bar text. Use {time} as a dynamic placeholder, or leave blank for defaults.'
+      ),
+    });
+
+    this._addEntryRow(
+      templatesGroup,
+      settings,
+      STATUS_AUTOMATIC_ACTIVE_KEY,
+      _('Automatic: Active (Sunrise)')
     );
 
-    this.autoActiveEntry = this.addEntryRow(
-      group2,
-      'Automatic: Active (Sunrise)',
-      settingsData.STATUS_AUTOMATIC_ACTIVE
+    this._addEntryRow(
+      templatesGroup,
+      settings,
+      STATUS_AUTOMATIC_INACTIVE_KEY,
+      _('Automatic: Inactive (Sunset)')
     );
 
-    this.autoInactiveEntry = this.addEntryRow(
-      group2,
-      'Automatic: Inactive (Sunset)',
-      settingsData.STATUS_AUTOMATIC_INACTIVE
+    this._addEntryRow(
+      templatesGroup,
+      settings,
+      STATUS_CUSTOM_ACTIVE_KEY,
+      _('Custom Schedule: Active')
     );
 
-    this.customActiveEntry = this.addEntryRow(
-      group2,
-      'Custom Schedule: Active',
-      settingsData.STATUS_CUSTOM_ACTIVE
+    this._addEntryRow(
+      templatesGroup,
+      settings,
+      STATUS_CUSTOM_INACTIVE_KEY,
+      _('Custom Schedule: Inactive')
     );
 
-    this.customInactiveEntry = this.addEntryRow(
-      group2,
-      'Custom Schedule: Inactive',
-      settingsData.STATUS_CUSTOM_INACTIVE
-    );
+    page.add(templatesGroup);
 
-    page.add(group2);
+    // Settings group 3: Reset
+    const resetGroup = new Adw.PreferencesGroup({
+      title: _('Reset'),
+    });
 
-    // Reset button
-    this.addResetButton(window, settings, settingsData);
+    const resetLabel = _('Reset all settings to their default values');
+    const resetButton = new Gtk.Button({
+      label: _('Reset'),
+      valign: Gtk.Align.CENTER,
+      tooltip_text: resetLabel,
+      css_classes: ['destructive-action'],
+    });
+    resetButton.update_property([Gtk.AccessibleProperty.LABEL], [resetLabel]);
+    resetButton.connect('clicked', () => {
+      for (const key of ALL_EXTENSION_SETTING_KEYS) {
+        settings.reset(key);
+      }
+    });
+
+    const resetRow = new Adw.ActionRow({
+      title: _('Reset to Defaults'),
+      subtitle: _(
+        'Restore all preferences and status templates to their default values.'
+      ),
+    });
+    resetRow.add_suffix(resetButton);
+    resetRow.set_activatable_widget(resetButton);
+    resetGroup.add(resetRow);
+
+    page.add(resetGroup);
 
     window.add(page);
   }
 
   /**
-   * Add reset button
+   * Add a two-way bound Adw.SwitchRow for a boolean GSettings key.
    *
-   * @param {Adw.PreferencesWindow} window
+   * @param {Adw.PreferencesGroup} group
    * @param {Gio.Settings} settings
-   * @param {SettingsData} settingsData
-   */
-  addResetButton(window, settings, settingsData) {
-    const button = new Gtk.Button({ vexpand: true, valign: Gtk.Align.END });
-    button.set_icon_name('edit-clear');
-
-    button.connect('clicked', () => {
-      settingsData.ENABLE_LOGGING.set(false);
-      settingsData.INVERT_SLIDER.set(false);
-
-      settings.reset('status-automatic-active');
-      settings.reset('status-automatic-inactive');
-      settings.reset('status-custom-active');
-      settings.reset('status-custom-inactive');
-
-      if (this.enableLoggingSwitch) {
-        this.enableLoggingSwitch.set_active(settingsData.ENABLE_LOGGING.get());
-      }
-      if (this.invertSliderSwitch) {
-        this.invertSliderSwitch.set_active(settingsData.INVERT_SLIDER.get());
-      }
-      if (this.autoActiveEntry) {
-        this.autoActiveEntry.set_text(
-          settingsData.STATUS_AUTOMATIC_ACTIVE.get()
-        );
-      }
-      if (this.autoInactiveEntry) {
-        this.autoInactiveEntry.set_text(
-          settingsData.STATUS_AUTOMATIC_INACTIVE.get()
-        );
-      }
-      if (this.customActiveEntry) {
-        this.customActiveEntry.set_text(
-          settingsData.STATUS_CUSTOM_ACTIVE.get()
-        );
-      }
-      if (this.customInactiveEntry) {
-        this.customInactiveEntry.set_text(
-          settingsData.STATUS_CUSTOM_INACTIVE.get()
-        );
-      }
-    });
-
-    const content = window.get_content();
-    const header = content
-      ? /** @type {Adw.HeaderBar | null} */ (
-          this.findWidgetByType(content, Adw.HeaderBar)
-        )
-      : null;
-    if (header) header.pack_start(button);
-
-    return button;
-  }
-
-  /**
-   * Add boolean switch
-   *
-   * @param {Adw.PreferencesGroup} group
-   * @param {string} labelText
-   * @param {SettingItem} settingItem
-   * @returns {Gtk.Switch}
-   */
-  addBooleanSwitch(group, labelText, settingItem) {
-    const gtkSwitch = new Gtk.Switch({ hexpand: true, halign: Gtk.Align.END });
-    gtkSwitch.set_active(settingItem.get());
-    gtkSwitch.set_valign(Gtk.Align.CENTER);
-
-    gtkSwitch.connect('state-set', (sw) => {
-      const newval = sw.get_active();
-      if (newval != settingItem.get()) {
-        settingItem.set(newval);
-      }
-    });
-
-    const row = Adw.ActionRow.new();
-    row.set_title(labelText);
-    row.add_suffix(gtkSwitch);
-    group.add(row);
-
-    return gtkSwitch;
-  }
-
-  /**
-   * Add entry row
-   *
-   * @param {Adw.PreferencesGroup} group
+   * @param {string} key
    * @param {string} title
-   * @param {SettingItem} settingItem
-   * @returns {Adw.EntryRow}
+   * @param {string} subtitle
    */
-  addEntryRow(group, title, settingItem) {
-    const row = new Adw.EntryRow();
-    row.set_title(title);
-    row.set_text(settingItem.get());
-
-    row.connect('changed', (entry) => {
-      const val = entry.get_text();
-      if (val !== settingItem.get()) {
-        settingItem.set(val);
-      }
+  _addSwitchRow(group, settings, key, title, subtitle) {
+    const row = new Adw.SwitchRow({
+      title,
+      subtitle,
     });
-
+    settings.bind(key, row, 'active', Gio.SettingsBindFlags.DEFAULT);
     group.add(row);
-    return row;
   }
 
   /**
-   * Find widget by type
+   * Add a two-way bound Adw.EntryRow for a string GSettings key.
    *
-   * @param {Gtk.Widget} parent
-   * @param {any} type
-   * @returns {Gtk.Widget | null}
+   * @param {Adw.PreferencesGroup} group
+   * @param {Gio.Settings} settings
+   * @param {string} key
+   * @param {string} title
    */
-  findWidgetByType(parent, type) {
-    for (const child of parent) {
-      if (child instanceof type) return child;
-
-      /** @type {Gtk.Widget | null} */
-      const match = this.findWidgetByType(child, type);
-      if (match) return match;
-    }
-    return null;
+  _addEntryRow(group, settings, key, title) {
+    const row = new Adw.EntryRow({
+      title,
+    });
+    settings.bind(key, row, 'text', Gio.SettingsBindFlags.DEFAULT);
+    group.add(row);
   }
 }

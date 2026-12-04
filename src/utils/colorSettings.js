@@ -25,19 +25,28 @@
 
 import Gio from 'gi://Gio';
 
+import {
+  LOCATION_ENABLED_KEY,
+  LOCATION_SCHEMA,
+  NIGHT_LIGHT_ENABLED_KEY,
+  NIGHT_LIGHT_SCHEDULE_AUTOMATIC_KEY,
+  NIGHT_LIGHT_SCHEDULE_FROM_KEY,
+  NIGHT_LIGHT_SCHEDULE_TO_KEY,
+} from '../settings/keys.js';
 import { calculateSunTimes } from './sunCalculator.js';
 import { getGeoclueLocation } from './geoClueLocation.js';
 import { logger } from './logger.js';
 
-const ENABLE_KEY = 'night-light-enabled';
-const AUTOMATIC_KEY = 'night-light-schedule-automatic';
-const START_KEY = 'night-light-schedule-from';
-const END_KEY = 'night-light-schedule-to';
-const LOCATION_SCHEMA = 'org.gnome.system.location';
 const MAX_TEMPLATE_LENGTH = 160;
+const DEFAULT_SUNSET_HOUR = 18.0;
+const DEFAULT_SUNRISE_HOUR = 6.0;
+const MANUAL_OVERRIDE_EPSILON = 0.001;
 
 /** @type {{ lat: number, lon: number } | null} */
 let _cachedGeoclueLocation = null;
+
+/** @type {Gio.Settings | null} */
+let _locationSettings = null;
 
 /**
  * Default status message templates utilizing {time} placeholders.
@@ -78,10 +87,11 @@ function formatTemplate(template, values) {
 
 export class ColorSettings {
   /**
-   * Clear any cached GeoClue coordinates from memory (e.g. on extension disable).
+   * Clear any cached GeoClue coordinates and location GSettings from memory (e.g. on extension disable).
    */
   static clearLocationCache() {
     _cachedGeoclueLocation = null;
+    _locationSettings = null;
   }
 
   /**
@@ -100,13 +110,15 @@ export class ColorSettings {
    */
   static isLocationServiceEnabled() {
     try {
-      const schemaSource = Gio.SettingsSchemaSource.get_default();
-      const schemaObj = schemaSource?.lookup(LOCATION_SCHEMA, true);
-      if (!schemaObj) {
-        return false;
+      if (!_locationSettings) {
+        const schemaSource = Gio.SettingsSchemaSource.get_default();
+        const schemaObj = schemaSource?.lookup(LOCATION_SCHEMA, true);
+        if (!schemaObj) {
+          return false;
+        }
+        _locationSettings = new Gio.Settings({ settings_schema: schemaObj });
       }
-      const locSettings = new Gio.Settings({ settings_schema: schemaObj });
-      return locSettings.get_boolean('enabled');
+      return _locationSettings.get_boolean(LOCATION_ENABLED_KEY);
     } catch {
       return false;
     }
@@ -124,8 +136,10 @@ export class ColorSettings {
       return false;
     }
     try {
-      const enabled = colorSettings.get_boolean(ENABLE_KEY);
-      const automatic = colorSettings.get_boolean(AUTOMATIC_KEY);
+      const enabled = colorSettings.get_boolean(NIGHT_LIGHT_ENABLED_KEY);
+      const automatic = colorSettings.get_boolean(
+        NIGHT_LIGHT_SCHEDULE_AUTOMATIC_KEY
+      );
       return enabled && automatic && ColorSettings.isLocationServiceEnabled();
     } catch {
       return false;
@@ -190,9 +204,14 @@ export class ColorSettings {
    *
    * @param {Gio.Settings} colorSettings System Night Light settings
    * @param {Gio.Settings | null} [extensionSettings] Optional extension settings for custom template overrides
+   * @param {(str: string) => string} [translate] Optional gettext translation callback
    * @returns {string}
    */
-  static getNightLightScheduleStatus(colorSettings, extensionSettings = null) {
+  static getNightLightScheduleStatus(
+    colorSettings,
+    extensionSettings = null,
+    translate = (s) => s
+  ) {
     let enabled = false;
     let automatic;
 
@@ -218,9 +237,11 @@ export class ColorSettings {
           // Fall back to default if preference lookup fails
         }
       }
-      return DEFAULT_TEMPLATES[
-        /** @type {keyof typeof DEFAULT_TEMPLATES} */ (category)
-      ][/** @type {any} */ (state)];
+      return translate(
+        DEFAULT_TEMPLATES[
+          /** @type {keyof typeof DEFAULT_TEMPLATES} */ (category)
+        ][/** @type {any} */ (state)]
+      );
     };
 
     /**
@@ -237,8 +258,8 @@ export class ColorSettings {
 
     try {
       // 1. Read core Night Light GSettings states
-      enabled = colorSettings.get_boolean(ENABLE_KEY);
-      automatic = colorSettings.get_boolean(AUTOMATIC_KEY);
+      enabled = colorSettings.get_boolean(NIGHT_LIGHT_ENABLED_KEY);
+      automatic = colorSettings.get_boolean(NIGHT_LIGHT_SCHEDULE_AUTOMATIC_KEY);
 
       if (!enabled) {
         const template = resolveTemplate('fallback', 'inactive');
@@ -246,8 +267,8 @@ export class ColorSettings {
       }
 
       // Default fallback schedule times (6:00 PM sunset / 6:00 AM sunrise)
-      let start = 18.0;
-      let end = 6.0;
+      let start = DEFAULT_SUNSET_HOUR;
+      let end = DEFAULT_SUNRISE_HOUR;
 
       if (automatic) {
         // 2. Automatic mode: Resolve schedule dynamically via GeoClue coordinates & Sun calculation
@@ -270,8 +291,8 @@ export class ColorSettings {
               const template = resolveTemplate('fallback', 'inactive');
               return formatTemplate(template, {});
             }
-            start = normHour(sunTimes.sunset, 18.0);
-            end = normHour(sunTimes.sunrise, 6.0);
+            start = normHour(sunTimes.sunset, DEFAULT_SUNSET_HOUR);
+            end = normHour(sunTimes.sunrise, DEFAULT_SUNRISE_HOUR);
             logger.debug(
               `Using dynamic sun times -> Sunset: ${start.toFixed(2)}, Sunrise: ${end.toFixed(2)}`
             );
@@ -286,19 +307,25 @@ export class ColorSettings {
             'Error evaluating automatic sun times, falling back to default hours:',
             e
           );
-          start = 18.0;
-          end = 6.0;
+          start = DEFAULT_SUNSET_HOUR;
+          end = DEFAULT_SUNRISE_HOUR;
         }
       } else {
         // 3. Custom schedule mode: Retrieve user-configured start and end times from GSettings
         try {
-          start = normHour(colorSettings.get_double(START_KEY), 18.0);
+          start = normHour(
+            colorSettings.get_double(NIGHT_LIGHT_SCHEDULE_FROM_KEY),
+            DEFAULT_SUNSET_HOUR
+          );
         } catch {
           // Keep default if key read fails
         }
 
         try {
-          end = normHour(colorSettings.get_double(END_KEY), 6.0);
+          end = normHour(
+            colorSettings.get_double(NIGHT_LIGHT_SCHEDULE_TO_KEY),
+            DEFAULT_SUNRISE_HOUR
+          );
         } catch {
           // Keep default if key read fails
         }
@@ -307,7 +334,7 @@ export class ColorSettings {
       // 4. Check if custom schedule is configured as a manual toggle (start and end times are identical)
       const hourDiff = Math.abs(start - end);
       const circularDiff = Math.min(hourDiff, 24 - hourDiff);
-      const isManual = !automatic && circularDiff < 0.001;
+      const isManual = !automatic && circularDiff < MANUAL_OVERRIDE_EPSILON;
       if (isManual) {
         const template = resolveTemplate(
           'manual',

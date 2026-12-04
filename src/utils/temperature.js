@@ -23,10 +23,6 @@
  */
 'use strict';
 
-/** @typedef {import('gi://St')} St */
-/** @typedef {import('gi://Gio')} Gio */
-/** @typedef {import('gi://Shell')} Shell */
-
 /**
  * Utility class for temperature normalization and denormalization supporting slider inversion.
  */

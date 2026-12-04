@@ -27,13 +27,10 @@ import { Extension } from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import { NlsSystemIndicator } from './src/models/nlsSystemIndicator.js';
+import { ENABLE_LOGGING_KEY } from './src/settings/keys.js';
 import { ColorSettings } from './src/utils/colorSettings.js';
 import { logger } from './src/utils/logger.js';
 import { Theme } from './src/utils/theme.js';
-
-/** @typedef {import('gi://St')} St */
-/** @typedef {import('gi://Gio')} Gio */
-/** @typedef {import('gi://Shell')} Shell */
 
 /**
  * The metadata object for the extension, from metadata.json.
@@ -56,8 +53,8 @@ export default class NightLightSliderGnomeExtension extends Extension {
     super(metadata);
     /** @type {InstanceType<typeof NlsSystemIndicator>|null} */
     this._indicator = null;
-    /** @type {number[]} */
-    this._settingsHandlers = [];
+    /** @type {import('gi://Gio').default.Settings | null} */
+    this._settings = null;
   }
 
   /**
@@ -67,41 +64,22 @@ export default class NightLightSliderGnomeExtension extends Extension {
     this._settings = this.getSettings();
 
     // Set initial logging state
-    logger.setEnabled(this._settings.get_boolean('enable-logging'));
+    logger.setEnabled(this._settings.get_boolean(ENABLE_LOGGING_KEY));
 
     // Keep logging synced in real-time
-    this._settingsHandlers.push(
-      this._settings.connect('changed::enable-logging', () => {
+    this._settings.connectObject(
+      `changed::${ENABLE_LOGGING_KEY}`,
+      () => {
         logger.setEnabled(
-          this._settings?.get_boolean('enable-logging') || false
+          this._settings?.get_boolean(ENABLE_LOGGING_KEY) || false
         );
-      })
+      },
+      this
     );
-
-    // Refresh status indicator when template preferences change
-    const templateKeys = [
-      'status-automatic-active',
-      'status-automatic-inactive',
-      'status-custom-active',
-      'status-custom-inactive',
-    ];
-
-    for (const key of templateKeys) {
-      this._settingsHandlers.push(
-        this._settings.connect(`changed::${key}`, () => {
-          if (
-            this._indicator &&
-            typeof this._indicator.updateStatus === 'function'
-          ) {
-            this._indicator.updateStatus();
-          }
-        })
-      );
-    }
 
     logger.debug('Extension enabled');
     if (!this._indicator && Main.panel.statusArea.quickSettings) {
-      this._indicator = new NlsSystemIndicator(this);
+      this._indicator = new NlsSystemIndicator(this, this._settings);
       Main.panel.statusArea.quickSettings.addExternalIndicator(this._indicator);
       this._indicator.startStockReplacement();
     }
@@ -113,17 +91,14 @@ export default class NightLightSliderGnomeExtension extends Extension {
   disable() {
     logger.debug('Extension disabled');
 
-    if (this._settings && this._settingsHandlers.length > 0) {
-      for (const handlerId of this._settingsHandlers) {
-        this._settings.disconnect(handlerId);
-      }
-      this._settingsHandlers = [];
-    }
-    this._settings = null;
-
     if (this._indicator) {
       this._indicator.destroy();
       this._indicator = null;
+    }
+
+    if (this._settings) {
+      this._settings.disconnectObject(this);
+      this._settings = null;
     }
 
     ColorSettings.clearLocationCache();

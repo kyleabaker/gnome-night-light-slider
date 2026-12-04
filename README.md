@@ -16,11 +16,12 @@
 If you have `curl` and `jq` installed, you can install the latest release directly without cloning the repository:
 
 ```bash
-curl -s https://api.github.com/repos/kyleabaker/gnome-night-light-slider/releases/latest \
+curl -fsSL --proto '=https' --tlsv1.2 https://api.github.com/repos/kyleabaker/gnome-night-light-slider/releases/latest \
 | jq -r '.assets[] | select(.name | endswith(".zip")) | .browser_download_url' \
-| xargs curl -L -o extension.zip \
+| head -n 1 \
+| xargs -r curl -fsSL --proto '=https' --tlsv1.2 -o extension.zip \
 && gnome-extensions install --force extension.zip \
-&& rm extension.zip
+&& rm -f extension.zip
 ```
 
 > **Note:** After running this, restart GNOME Shell (`Alt` + `F2`, type `r`, and press `Enter` on Xorg, or log out and back in on Wayland) for the extension to appear. Enable it via the **Extensions** app or command line.
@@ -32,7 +33,7 @@ To build and install this extension from source, ensure you have the standard bu
 ### 1. Install Build Tools
 
 - **Ubuntu/Debian:** `sudo apt install build-essential libglib2.0-bin zip jq npm`
-- **Fedora:** `sudo dnf make gcc glib2 zip jq npm`
+- **Fedora:** `sudo dnf install make gcc glib2 zip jq npm`
 - **Arch:** `sudo pacman -S base-devel glib2 zip jq npm`
 
 ### 2. Compilation & Installation
@@ -63,7 +64,7 @@ GNOME requires a session refresh to detect new local extensions:
 
 To share a new version on the GitHub Releases tab:
 
-1.  **Update Version:** Increment the `version` field in `metadata.json`.
+1.  **Update Version:** Increment the integer `version` field in `metadata.json`.
 2.  **Generate Bundle:** Run `make -f tools/Makefile` to generate the latest `.zip` in the `dist/` directory.
 3.  **Publish on GitHub:**
     - Navigate to **Releases** > **Draft a new release**.
@@ -75,11 +76,11 @@ To share a new version on the GitHub Releases tab:
 
 This project uses GitHub Actions to automate the creation of releases. When you are ready to publish a new version, follow these steps:
 
-1. **Update Version:** Increment the `version` field in `metadata.json` (and ensure your changes are committed).
+1. **Update Version:** Increment the integer `version` field in `metadata.json` (and ensure your changes are committed).
 2. **Tag the Release:** Create a new git tag and push it to GitHub.
 
 ```bash
-# Replace v1.0.1 with your new version number
+# Replace v1.0.1 with your new release tag
 git add .
 git commit -m "Update to version 1.0.1"
 git tag v1.0.1
@@ -88,11 +89,20 @@ git push origin main --tags
 
 3. **Automated Build:** GitHub Actions will automatically:
    - Detect the new tag.
-   - Install build dependencies and run the `Makefile`.
+   - Install build dependencies, run typechecks and tests, and run `make -f tools/Makefile ci`.
    - Generate the extension bundle.
    - Create a new GitHub Release with the `.zip` file attached as a downloadable asset.
 
 4. **Verify:** After about 60 seconds, check your **Releases** tab on GitHub to see the new version and its compiled extension package.
+
+## Permissions, System Integration & Privacy
+
+- **System D-Bus (`org.freedesktop.GeoClue2`):** When Night Light is set to **Automatic** schedule and GNOME **Location Services** (`org.gnome.system.location`) are enabled, this extension queries GeoClue2 solely in memory to calculate local sunrise and sunset times for the Quick Settings status subtitle. Coordinates are never written to disk, logs, or network endpoints, and the GeoClue client is stopped and deleted immediately after reading coordinates and when the extension is disabled.
+- **GSettings Schemas Accessed:**
+  - `org.gnome.settings-daemon.plugins.color` (Night Light enable state, Kelvin temperature, and schedule)
+  - `org.gnome.system.location` (Location Services master switch check)
+  - `org.gnome.desktop.interface` (Fallback accent color name)
+  - `org.gnome.shell.extensions.com.github.kyleabaker.gnome-night-light-slider` (Extension preferences)
 
 ## Troubleshooting
 

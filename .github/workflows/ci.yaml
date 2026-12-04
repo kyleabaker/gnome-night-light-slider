@@ -11,10 +11,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '26'
           cache: 'npm'
@@ -27,17 +27,17 @@ jobs:
       - name: Install NPM Dependencies
         run: npm ci
 
-      - name: Check Code Formatting (Lint)
-        run: npx prettier --check '**/*.{js,ts,xml,html,json,css,scss,yaml,yml,md}'
+      - name: Run Typecheck
+        run: npm run typecheck
 
       - name: Run Fuzz & Unit Tests
         run: npm test
 
-      - name: Build Extension
-        run: make -f tools/Makefile
+      - name: Verify Formatting, Lint & Build Extension
+        run: make -f tools/Makefile ci
 
       - name: Upload Build Artifact (Optional)
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: gnome-night-light-slider-build
           path: dist/*.zip

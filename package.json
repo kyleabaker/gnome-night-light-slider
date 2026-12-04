@@ -6,9 +6,11 @@
   "type": "module",
   "scripts": {
     "test": "gjs -m tests/fuzz-pure-modules.js",
+    "typecheck": "tsc -p jsconfig.json --noEmit",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
-    "format": "prettier --write '**/*.{js,ts,xml,html,json,css,scss,yaml,yml,md}'"
+    "format": "prettier --write '**/*.{js,ts,xml,html,json,css,scss,yaml,yml,md}'",
+    "format:check": "prettier --check '**/*.{js,ts,xml,html,json,css,scss,yaml,yml,md}'"
   },
   "repository": {
     "type": "git",
@@ -32,10 +34,8 @@
     "eslint": "^10.13.0",
     "eslint-config-prettier": "^10.1.8",
     "eslint-plugin-prettier": "^5.5.7",
+    "npm-check-updates": "^23.1.1",
     "prettier": "^3.9.10",
     "typescript": "^7.0.2"
-  },
-  "dependencies": {
-    "npm-check-updates": "^23.1.1"
   }
 }

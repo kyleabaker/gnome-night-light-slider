@@ -31,17 +31,48 @@ import GObject from 'gi://GObject';
 import St from 'gi://St';
 
 import { QuickSettingsItem } from 'resource:///org/gnome/shell/ui/quickSettings.js';
+import {
+  COLOR_SCHEMA,
+  INVERT_SLIDER_KEY,
+  NIGHT_LIGHT_TEMPERATURE_KEY,
+} from '../settings/keys.js';
+import { getTranslator } from '../utils/i18n.js';
 import { Temperature } from '../utils/temperature.js';
 import { Theme } from '../utils/theme.js';
 
-const COLOR_SCHEMA = 'org.gnome.settings-daemon.plugins.color';
-const TEMPERATURE_KEY = 'night-light-temperature';
-
 const VALUE_DEFAULT = 0.5;
 const CACHED_WIDTH_DEFAULT = 200;
+const SLIDER_HEIGHT = 28;
+const SLIDER_PADDING = 12;
+const KEYBOARD_STEP = 0.05;
+const BAR_HEIGHT = 8;
+const BAR_RADIUS = 4;
+const THUMB_RADIUS = 10;
+const FOCUS_BOX_RADIUS = 6;
+const SYNC_EPSILON = 0.0001;
+const WRITE_COALESCE_MS = 16;
+const WARM_RGB = Object.freeze([0.92, 0.44, 0.01]);
+const COOL_RGB = Object.freeze([0.96, 0.87, 0.68]);
 
-/** @typedef {import('gi://Gio')} Gio */
-/** @typedef {import('gi://St')} St */
+/**
+ * Append a rounded-rectangle sub-path to a Cairo context, clamping radius to prevent inverted arcs.
+ *
+ * @param {any} cr - Cairo context
+ * @param {number} x
+ * @param {number} y
+ * @param {number} w
+ * @param {number} h
+ * @param {number} r
+ */
+function traceRoundedRect(cr, x, y, w, h, r) {
+  const radius = Math.max(0, Math.min(r, w / 2, h / 2));
+  cr.newPath();
+  cr.arc(x + w - radius, y + radius, radius, -Math.PI / 2, 0);
+  cr.arc(x + w - radius, y + h - radius, radius, 0, Math.PI / 2);
+  cr.arc(x + radius, y + h - radius, radius, Math.PI / 2, Math.PI);
+  cr.arc(x + radius, y + radius, radius, Math.PI, (3 * Math.PI) / 2);
+  cr.closePath();
+}
 
 /**
  * @class NlsQuickSettingsItem
@@ -51,19 +82,15 @@ export const NlsQuickSettingsItem = GObject.registerClass(
   class NlsQuickSettingsItem extends QuickSettingsItem {
     /**
      * Initialize interactive Cairo-rendered temperature slider and gradient bar with full accessibility.
-     * @param {any} [params] - Configuration parameters including the extension instance.
+     * @param {any} [params] - Configuration parameters including extension and shared GSettings instances.
      */
     _init(params) {
-      const { extension, ...restParams } = params || {};
+      const { extension, extensionSettings, colorSettings, ...restParams } =
+        params || {};
       super._init({ can_focus: true, ...restParams });
 
-      const _ =
-        extension && typeof extension.gettext === 'function'
-          ? extension.gettext.bind(extension)
-          : /** @param {string} s */ (s) => s;
+      const _ = getTranslator(extension);
 
-      /** @type {Array<{ emitter: Gio.Settings, id: number }>} */
-      this._settingsConnections = [];
       /** @type {boolean} */
       this._syncing = false;
       /** @type {number} */
@@ -82,19 +109,25 @@ export const NlsQuickSettingsItem = GObject.registerClass(
       this._cachedWidth = CACHED_WIDTH_DEFAULT;
       /** @type {boolean} */
       this._clicked = false;
+      /** @type {St.Settings | null} */
+      this._stSettings = null;
+      /** @type {St.ThemeContext | null} */
+      this._themeContext = null;
 
       /** @type {Gio.Settings | null} */
-      this._colorSettings = new Gio.Settings({ schema_id: COLOR_SCHEMA });
+      this._colorSettings =
+        colorSettings ?? new Gio.Settings({ schema_id: COLOR_SCHEMA });
 
       /** @type {Gio.Settings | null} */
       this._extensionSettings =
-        extension && typeof extension.getSettings === 'function'
+        extensionSettings ??
+        (extension && typeof extension.getSettings === 'function'
           ? extension.getSettings()
-          : null;
+          : null);
 
       // Create interactive drawing area
       this._drawingArea = new St.DrawingArea({
-        height: 28,
+        height: SLIDER_HEIGHT,
         x_expand: true,
         reactive: true,
         can_focus: false,
@@ -113,12 +146,14 @@ export const NlsQuickSettingsItem = GObject.registerClass(
         );
         if (!success) return;
 
-        const padding = 12;
         const usableWidth = Math.max(
           1,
-          (this._cachedWidth ?? CACHED_WIDTH_DEFAULT) - padding * 2
+          (this._cachedWidth ?? CACHED_WIDTH_DEFAULT) - SLIDER_PADDING * 2
         );
-        const val = Math.max(0, Math.min(1, (absX - padding) / usableWidth));
+        const val = Math.max(
+          0,
+          Math.min(1, (absX - SLIDER_PADDING) / usableWidth)
+        );
 
         if (this._value !== val) {
           this._value = val;
@@ -127,283 +162,241 @@ export const NlsQuickSettingsItem = GObject.registerClass(
         }
       };
 
-      this._drawingArea.connect('button-press-event', (actor, event) => {
-        if (event.get_button() !== Clutter.BUTTON_PRIMARY) {
-          return Clutter.EVENT_PROPAGATE;
-        }
-        this._dragging = true;
-        this._grab?.dismiss();
-        this._grab = global.stage.grab(actor);
-        this._clicked = true;
-        this.grab_key_focus();
-        this.remove_style_pseudo_class('focus');
-        this._drawingArea?.queue_repaint();
-        updateValueFromEvent(actor, event);
-        return Clutter.EVENT_STOP;
-      });
-
-      this._drawingArea.connect('motion-event', (actor, event) => {
-        if (this._dragging) {
-          if (!(event.get_state() & Clutter.ModifierType.BUTTON1_MASK)) {
-            this._dragging = false;
-            this._grab?.dismiss();
-            this._grab = null;
-            this._flushPendingTemperatureWrite();
+      this._drawingArea.connectObject(
+        'button-press-event',
+        (
+          /** @type {Clutter.Actor} */ actor,
+          /** @type {Clutter.Event} */ event
+        ) => {
+          if (event.get_button() !== Clutter.BUTTON_PRIMARY) {
             return Clutter.EVENT_PROPAGATE;
           }
+          this._dragging = true;
+          this._grab?.dismiss();
+          this._grab = global.stage.grab(actor);
+          this._clicked = true;
+          this.grab_key_focus();
+          this.remove_style_pseudo_class('focus');
+          this._drawingArea?.queue_repaint();
           updateValueFromEvent(actor, event);
           return Clutter.EVENT_STOP;
-        }
-        return Clutter.EVENT_PROPAGATE;
-      });
-
-      this._drawingArea.connect('button-release-event', () => {
-        this._dragging = false;
-        this._grab?.dismiss();
-        this._grab = null;
-        this._flushPendingTemperatureWrite();
-        return Clutter.EVENT_STOP;
-      });
-
-      // Keyboard accessibility navigation on the parent QuickSettingsItem container
-      this.connect('key-press-event', (_actor, event) => {
-        this._clicked = false;
-        this.add_style_pseudo_class('focus');
-        this._drawingArea?.queue_repaint();
-
-        const symbol = event.get_key_symbol();
-        const step = 0.05;
-        let newVal;
-
-        if (
-          this._value !== null &&
-          this._value !== undefined &&
-          (symbol === Clutter.KEY_Left || symbol === Clutter.KEY_Down)
-        ) {
-          newVal = Math.max(0, this._value - step);
-        } else if (
-          this._value !== null &&
-          this._value !== undefined &&
-          (symbol === Clutter.KEY_Right || symbol === Clutter.KEY_Up)
-        ) {
-          newVal = Math.min(1, this._value + step);
-        } else if (symbol === Clutter.KEY_Home) {
-          newVal = 0;
-        } else if (symbol === Clutter.KEY_End) {
-          newVal = 1;
-        } else {
+        },
+        'motion-event',
+        (
+          /** @type {Clutter.Actor} */ actor,
+          /** @type {Clutter.Event} */ event
+        ) => {
+          if (this._dragging) {
+            if (!(event.get_state() & Clutter.ModifierType.BUTTON1_MASK)) {
+              this._dragging = false;
+              this._grab?.dismiss();
+              this._grab = null;
+              this._flushPendingTemperatureWrite();
+              return Clutter.EVENT_PROPAGATE;
+            }
+            updateValueFromEvent(actor, event);
+            return Clutter.EVENT_STOP;
+          }
           return Clutter.EVENT_PROPAGATE;
-        }
+        },
+        'button-release-event',
+        () => {
+          this._dragging = false;
+          this._grab?.dismiss();
+          this._grab = null;
+          this._flushPendingTemperatureWrite();
+          return Clutter.EVENT_STOP;
+        },
+        'repaint',
+        (/** @type {St.DrawingArea} */ area) => {
+          this._onRepaint(area);
+        },
+        this
+      );
 
-        if (this._value !== newVal) {
-          this._value = newVal;
-          this._drawingArea?.queue_repaint();
-          this._onSliderChanged();
-        }
-        return Clutter.EVENT_STOP;
-      });
-
-      // Manage keyboard focus states and trigger repaints
-      this.connect('key-focus-in', () => {
-        if (!this._clicked) {
+      // Keyboard accessibility navigation & focus state management
+      this.connectObject(
+        'key-press-event',
+        (
+          /** @type {Clutter.Actor} */ _actor,
+          /** @type {Clutter.Event} */ event
+        ) => {
+          this._clicked = false;
           this.add_style_pseudo_class('focus');
           this._drawingArea?.queue_repaint();
-        }
-      });
 
-      this.connect('key-focus-out', () => {
-        this._clicked = false;
-        this.remove_style_pseudo_class('focus');
-        this._drawingArea?.queue_repaint();
-      });
+          const symbol = event.get_key_symbol();
+          let newVal;
 
-      // Cairo rendering pass for gradient bar, handle thumb, and dynamic accent focus ring
-      this._drawingArea.connect('repaint', (area) => {
-        const [width, height] = area.get_surface_size();
-        this._cachedWidth = width;
-        const cr = area.get_context();
-        if (!cr) return;
-
-        try {
-          if (width <= 0 || height <= 0) return;
-
-          const barHeight = 8;
-          const barY = (height - barHeight) / 2;
-          const padding = 12;
-          const usableWidth = Math.max(1, width - padding * 2);
-
-          // 1. Draw Temperature Gradient Bar
-          const inverted = this._isInverted();
-          const r1 = inverted ? 0.96 : 0.92;
-          const g1 = inverted ? 0.87 : 0.44;
-          const b1 = inverted ? 0.68 : 0.01;
-
-          const r2 = inverted ? 0.92 : 0.96;
-          const g2 = inverted ? 0.44 : 0.87;
-          const b2 = inverted ? 0.01 : 0.68;
-
-          const pat = new cairo.LinearGradient(padding, 0, width - padding, 0);
-          pat.addColorStopRGB(0, r1, g1, b1);
-          pat.addColorStopRGB(1, r2, g2, b2);
-
-          cr.setSource(pat);
-          const radius = 4;
-          cr.newPath();
-          cr.arc(
-            width - padding - radius,
-            barY + radius,
-            radius,
-            -Math.PI / 2,
-            0
-          );
-          cr.arc(
-            width - padding - radius,
-            barY + barHeight - radius,
-            radius,
-            0,
-            Math.PI / 2
-          );
-          cr.arc(
-            padding + radius,
-            barY + barHeight - radius,
-            radius,
-            Math.PI / 2,
-            Math.PI
-          );
-          cr.arc(
-            padding + radius,
-            barY + radius,
-            radius,
-            Math.PI,
-            (3 * Math.PI) / 2
-          );
-          cr.closePath();
-          cr.fill();
-
-          // 2. Draw Slider Handle (Thumb) using direct left-to-right progress
-          const thumbX = padding + (this._value ?? VALUE_DEFAULT) * usableWidth;
-          const thumbY = height / 2;
-          const thumbRadius = 10;
-
-          // Thumb shadow / outer ring
-          cr.setSourceRGBA(0, 0, 0, 0.15);
-          cr.arc(thumbX, thumbY + 1, thumbRadius, 0, 2 * Math.PI);
-          cr.fill();
-
-          // Thumb fill
-          cr.setSourceRGB(0.98, 0.98, 0.98);
-          cr.arc(thumbX, thumbY, thumbRadius, 0, 2 * Math.PI);
-          cr.fill();
-
-          // Thumb border
-          cr.setSourceRGBA(0, 0, 0, 0.2);
-          cr.setLineWidth(1);
-          cr.arc(thumbX, thumbY, thumbRadius, 0, 2 * Math.PI);
-          cr.stroke();
-
-          // 3. Dynamic Theme Accent Focus Outline (Drawn ONLY when focused via keyboard)
-          const hasKeyboardFocus =
-            !this._clicked &&
-            (this.has_style_pseudo_class('focus') || this.has_key_focus?.());
-          if (hasKeyboardFocus) {
-            const [r, g, b, a] = Theme.getThemeAccentColor(this);
-            cr.setSourceRGBA(r, g, b, a);
-            cr.setLineWidth(2.0);
-            cr.newPath();
-            const boxRadius = 6;
-            const bx = 1.0;
-            const by = 1.0;
-            const bw = width - 2;
-            const bh = height - 2;
-            cr.arc(bw - boxRadius, by + boxRadius, boxRadius, -Math.PI / 2, 0);
-            cr.arc(
-              bw - boxRadius,
-              by + bh - boxRadius,
-              boxRadius,
-              0,
-              Math.PI / 2
-            );
-            cr.arc(
-              bx + boxRadius,
-              by + bh - boxRadius,
-              boxRadius,
-              Math.PI / 2,
-              Math.PI
-            );
-            cr.arc(
-              bx + boxRadius,
-              by + boxRadius,
-              boxRadius,
-              Math.PI,
-              (3 * Math.PI) / 2
-            );
-            cr.closePath();
-            cr.stroke();
+          if (
+            this._value !== null &&
+            this._value !== undefined &&
+            (symbol === Clutter.KEY_Left || symbol === Clutter.KEY_Down)
+          ) {
+            newVal = Math.max(0, this._value - KEYBOARD_STEP);
+          } else if (
+            this._value !== null &&
+            this._value !== undefined &&
+            (symbol === Clutter.KEY_Right || symbol === Clutter.KEY_Up)
+          ) {
+            newVal = Math.min(1, this._value + KEYBOARD_STEP);
+          } else if (symbol === Clutter.KEY_Home) {
+            newVal = 0;
+          } else if (symbol === Clutter.KEY_End) {
+            newVal = 1;
+          } else {
+            return Clutter.EVENT_PROPAGATE;
           }
-        } finally {
-          cr.$dispose();
-        }
-      });
 
-      // Ensure it has no prior parent before adding
-      const currentParent = this._drawingArea.get_parent();
-      if (currentParent) {
-        currentParent.remove_child(this._drawingArea);
-      }
+          if (this._value !== newVal) {
+            this._value = newVal;
+            this._drawingArea?.queue_repaint();
+            this._onSliderChanged();
+          }
+          return Clutter.EVENT_STOP;
+        },
+        'key-focus-in',
+        () => {
+          if (!this._clicked) {
+            this.add_style_pseudo_class('focus');
+            this._drawingArea?.queue_repaint();
+          }
+        },
+        'key-focus-out',
+        () => {
+          this._clicked = false;
+          this.remove_style_pseudo_class('focus');
+          this._drawingArea?.queue_repaint();
+        },
+        this
+      );
+
       this.add_child(this._drawingArea);
 
       // Connect settings changes
-      this._settingsConnections.push({
-        emitter: this._colorSettings,
-        id: this._colorSettings.connect(`changed::${TEMPERATURE_KEY}`, () =>
-          this._sync()
-        ),
-      });
+      this._colorSettings?.connectObject(
+        `changed::${NIGHT_LIGHT_TEMPERATURE_KEY}`,
+        () => this._sync(),
+        this
+      );
+
       if (this._extensionSettings) {
-        this._settingsConnections.push({
-          emitter: this._extensionSettings,
-          id: this._extensionSettings.connect('changed::invert-slider', () => {
+        this._extensionSettings.connectObject(
+          `changed::${INVERT_SLIDER_KEY}`,
+          () => {
             this._drawingArea?.queue_repaint();
             this._sync();
-          }),
-        });
+          },
+          this
+        );
       }
 
-      // Dynamically queue repaint whenever system accent color changes
+      // Dynamically queue repaint whenever system accent color or theme changes
       try {
         if (typeof St?.Settings?.get === 'function') {
-          const stSettings = St.Settings.get();
-          this._accentSettingsConnection = stSettings.connect(
+          this._stSettings = St.Settings.get();
+          this._stSettings.connectObject(
             'notify::accent-color',
             () => {
               this._drawingArea?.queue_repaint();
-            }
+            },
+            this
           );
         }
       } catch {
         // Fallback
       }
 
-      try {
-        let stage = null;
-        if (typeof global !== 'undefined') {
-          stage = global.stage;
-        } else if (typeof this?.get_stage === 'function') {
-          stage = this.get_stage();
-        }
-
-        if (stage && typeof St.ThemeContext?.get_for_stage === 'function') {
-          const themeContext = St.ThemeContext.get_for_stage(stage);
-          this._themeContextConnection = themeContext.connect('changed', () => {
-            this._drawingArea?.queue_repaint();
-          });
-        }
-      } catch {
-        // Fallback
-      }
+      this._themeContext = Theme.getThemeContext(this);
+      this._themeContext?.connectObject(
+        'changed',
+        () => {
+          this._drawingArea?.queue_repaint();
+        },
+        this
+      );
 
       this.accessible_name = _('Night Light Temperature');
       this._sync();
+    }
+
+    /**
+     * Cairo rendering pass for gradient bar, handle thumb, and dynamic accent focus ring.
+     *
+     * @param {St.DrawingArea} area
+     */
+    _onRepaint(area) {
+      const [width, height] = area.get_surface_size();
+      this._cachedWidth = width;
+      const cr = area.get_context();
+      if (!cr) return;
+
+      try {
+        if (width <= 0 || height <= 0) return;
+
+        const barY = (height - BAR_HEIGHT) / 2;
+        const usableWidth = Math.max(1, width - SLIDER_PADDING * 2);
+
+        // 1. Draw Temperature Gradient Bar
+        const inverted = this._isInverted();
+        const [r1, g1, b1] = inverted ? COOL_RGB : WARM_RGB;
+        const [r2, g2, b2] = inverted ? WARM_RGB : COOL_RGB;
+
+        const pat = new cairo.LinearGradient(
+          SLIDER_PADDING,
+          0,
+          width - SLIDER_PADDING,
+          0
+        );
+        pat.addColorStopRGB(0, r1, g1, b1);
+        pat.addColorStopRGB(1, r2, g2, b2);
+
+        cr.setSource(pat);
+        traceRoundedRect(
+          cr,
+          SLIDER_PADDING,
+          barY,
+          usableWidth,
+          BAR_HEIGHT,
+          BAR_RADIUS
+        );
+        cr.fill();
+
+        // 2. Draw Slider Handle (Thumb) using direct left-to-right progress
+        const thumbX =
+          SLIDER_PADDING + (this._value ?? VALUE_DEFAULT) * usableWidth;
+        const thumbY = height / 2;
+
+        // Thumb shadow / outer ring
+        cr.setSourceRGBA(0, 0, 0, 0.15);
+        cr.arc(thumbX, thumbY + 1, THUMB_RADIUS, 0, 2 * Math.PI);
+        cr.fill();
+
+        // Thumb fill
+        cr.setSourceRGB(0.98, 0.98, 0.98);
+        cr.arc(thumbX, thumbY, THUMB_RADIUS, 0, 2 * Math.PI);
+        cr.fill();
+
+        // Thumb border
+        cr.setSourceRGBA(0, 0, 0, 0.2);
+        cr.setLineWidth(1);
+        cr.arc(thumbX, thumbY, THUMB_RADIUS, 0, 2 * Math.PI);
+        cr.stroke();
+
+        // 3. Dynamic Theme Accent Focus Outline (Drawn ONLY when focused via keyboard)
+        const hasKeyboardFocus =
+          !this._clicked &&
+          (this.has_style_pseudo_class('focus') || this.has_key_focus?.());
+        if (hasKeyboardFocus) {
+          const [r, g, b, a] = Theme.getThemeAccentColor(this);
+          cr.setSourceRGBA(r, g, b, a);
+          cr.setLineWidth(2.0);
+          traceRoundedRect(cr, 1, 1, width - 2, height - 2, FOCUS_BOX_RADIUS);
+          cr.stroke();
+        }
+      } finally {
+        cr.$dispose();
+      }
     }
 
     /**
@@ -411,7 +404,7 @@ export const NlsQuickSettingsItem = GObject.registerClass(
      * @returns {boolean}
      */
     _isInverted() {
-      return Boolean(this._extensionSettings?.get_boolean('invert-slider'));
+      return Boolean(this._extensionSettings?.get_boolean(INVERT_SLIDER_KEY));
     }
 
     /**
@@ -438,7 +431,7 @@ export const NlsQuickSettingsItem = GObject.registerClass(
         if (!this._writeTimeoutId) {
           this._writeTimeoutId = GLib.timeout_add(
             GLib.PRIORITY_DEFAULT,
-            16,
+            WRITE_COALESCE_MS,
             () => {
               this._writeTimeoutId = null;
               this._flushPendingTemperatureWrite();
@@ -467,10 +460,11 @@ export const NlsQuickSettingsItem = GObject.registerClass(
       this._pendingTemperature = null;
       if (
         temperature !== this._lastWrittenTemp &&
-        this._colorSettings.get_uint(TEMPERATURE_KEY) !== temperature
+        this._colorSettings.get_uint(NIGHT_LIGHT_TEMPERATURE_KEY) !==
+          temperature
       ) {
         this._lastWrittenTemp = temperature;
-        this._colorSettings.set_uint(TEMPERATURE_KEY, temperature);
+        this._colorSettings.set_uint(NIGHT_LIGHT_TEMPERATURE_KEY, temperature);
       } else {
         this._lastWrittenTemp = temperature;
       }
@@ -486,12 +480,14 @@ export const NlsQuickSettingsItem = GObject.registerClass(
         !this._colorSettings
       )
         return;
-      const temperature = this._colorSettings.get_uint(TEMPERATURE_KEY);
+      const temperature = this._colorSettings.get_uint(
+        NIGHT_LIGHT_TEMPERATURE_KEY
+      );
       if (!temperature) return;
 
       this._lastWrittenTemp = temperature;
       const val = Temperature.normalize(temperature, this._isInverted());
-      if (Math.abs(this._value - val) > 0.0001) {
+      if (Math.abs(this._value - val) > SYNC_EPSILON) {
         this._syncing = true;
         this._value = val;
         this._drawingArea?.queue_repaint();
@@ -514,43 +510,15 @@ export const NlsQuickSettingsItem = GObject.registerClass(
       this._pendingTemperature = null;
       this._lastWrittenTemp = null;
 
-      this._settingsConnections?.forEach(({ emitter, id }) => {
-        try {
-          emitter?.disconnect(id);
-        } catch {
-          // ignore if already disconnected or destroyed
-        }
-      });
-      this._settingsConnections = [];
+      this.disconnectObject(this);
+      this._drawingArea?.disconnectObject(this);
+      this._colorSettings?.disconnectObject(this);
+      this._extensionSettings?.disconnectObject(this);
+      this._stSettings?.disconnectObject(this);
+      this._themeContext?.disconnectObject(this);
 
-      if (this._accentSettingsConnection) {
-        try {
-          St.Settings.get().disconnect(this._accentSettingsConnection);
-        } catch {
-          // ignore
-        }
-        this._accentSettingsConnection = null;
-      }
-
-      if (this._themeContextConnection) {
-        try {
-          let stage = null;
-          if (typeof global !== 'undefined') {
-            stage = global.stage;
-          } else if (typeof this?.get_stage === 'function') {
-            stage = this.get_stage();
-          }
-
-          if (stage && typeof St.ThemeContext?.get_for_stage === 'function') {
-            St.ThemeContext.get_for_stage(stage).disconnect(
-              this._themeContextConnection
-            );
-          }
-        } catch {
-          // ignore
-        }
-        this._themeContextConnection = null;
-      }
+      this._stSettings = null;
+      this._themeContext = null;
 
       if (this._drawingArea) {
         this._drawingArea.destroy();
