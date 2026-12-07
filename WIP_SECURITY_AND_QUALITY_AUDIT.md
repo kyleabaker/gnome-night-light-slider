@@ -1248,7 +1248,7 @@ And inside `NlsSystemIndicator`: remove `this._tryReplaceStockToggle()` from `_i
   3. `_isInverted()` (`line 408`) **negates** `get_boolean('invert-slider')`!
   Consequently, when `invert-slider` is `false` (default), `_isInverted()` returns `true`, so sliding right (`this._value = 0.0`) yields `1700K` (maximum redshift). When the user enables `invert-slider = true` — explicitly documented in `schemas/org.gnome.shell.extensions.com.github.kyleabaker.gnome-night-light-slider.gschema.xml:16` as *"Invert slider behavior so sliding right increases redshift"* — `_isInverted()` returns `false`, making sliding right yield `4700K` (**decreasing** redshift, opposite to the schema specification).
 - **Remediation:**
-  Eliminate the triple negation: store `_value` directly as left-to-right progress `[0.0 .. 1.0]`, make `_isInverted()` return `Boolean(this._extensionSettings?.get_boolean('invert-slider'))` without `!`, and update `gschema.xml` description so default (`false`: cool-left `4700K` -> warm-right `1700K`, or standard GNOME Display Settings warm-left -> cool-right — pick one canonical convention) and `invert-slider` (`true`) match 1-to-1.
+  Eliminate the triple negation: store `_value` directly as left-to-right progress `[0.0 .. 1.0]`, make `_isInverted()` return `Boolean(this._extensionSettings?.get_boolean('invert-slider'))` without `!`, and update `gschema.xml` description so default (`false`: cool-left `4700K` / 0% redshift -> warm-right `1700K` / 100% redshift, matching standard GNOME Display Settings) and `invert-slider` (`true`: warm-left `1700K` / 100% redshift -> cool-right `4700K` / 0% redshift) match 1-to-1.
 
 ---
 

@@ -51,7 +51,9 @@ const THUMB_RADIUS = 10;
 const FOCUS_BOX_RADIUS = 6;
 const SYNC_EPSILON = 0.0001;
 const WRITE_COALESCE_MS = 16;
+// Deep amber/orange for MIN_TEMP (1700K, 100% / full redshift)
 const WARM_RGB = Object.freeze([0.92, 0.44, 0.01]);
+// Pale cream for MAX_TEMP (4700K, 0% / no redshift)
 const COOL_RGB = Object.freeze([0.96, 0.87, 0.68]);
 
 /**
@@ -93,7 +95,7 @@ export const NlsQuickSettingsItem = GObject.registerClass(
 
       /** @type {boolean} */
       this._syncing = false;
-      /** @type {number} */
+      /** Left-to-right slider track progress in [0.0, 1.0]. @type {number} */
       this._value = VALUE_DEFAULT;
       /** @type {boolean} */
       this._dragging = false;
@@ -338,9 +340,14 @@ export const NlsQuickSettingsItem = GObject.registerClass(
         const usableWidth = Math.max(1, width - SLIDER_PADDING * 2);
 
         // 1. Draw Temperature Gradient Bar
+        // Derive gradient stops directly from Temperature so the track cannot diverge from slider math:
+        // Default (inverted = false): left (0) = MAX_TEMP (cool / no redshift), right (1) = MIN_TEMP (warm / full redshift).
+        // Inverted (inverted = true): left (0) = MIN_TEMP (warm / full redshift), right (1) = MAX_TEMP (cool / no redshift).
         const inverted = this._isInverted();
-        const [r1, g1, b1] = inverted ? COOL_RGB : WARM_RGB;
-        const [r2, g2, b2] = inverted ? WARM_RGB : COOL_RGB;
+        const isCoolLeft =
+          Temperature.denormalize(0, inverted) === Temperature.MAX_TEMP;
+        const [r1, g1, b1] = isCoolLeft ? COOL_RGB : WARM_RGB;
+        const [r2, g2, b2] = isCoolLeft ? WARM_RGB : COOL_RGB;
 
         const pat = new cairo.LinearGradient(
           SLIDER_PADDING,
@@ -400,7 +407,9 @@ export const NlsQuickSettingsItem = GObject.registerClass(
     }
 
     /**
-     * Check if slider inversion is enabled.
+     * Check whether slider inversion is enabled (`invert-slider` GSettings key).
+     * Returns `false` by default (matching GNOME Settings: left = no redshift, right = full redshift).
+     * When `true`, reverses the slider (left = full redshift, right = no redshift).
      * @returns {boolean}
      */
     _isInverted() {
