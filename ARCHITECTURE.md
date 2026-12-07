@@ -49,5 +49,5 @@ The extension integrates directly into GNOME Shell's **Quick Settings** status a
 ### D. Preferences & Schema Pipeline (`prefs.js` & `gschema.xml`)
 
 - Built on **Adw.PreferencesWindow** (`libadwaita`) using `Adw.SwitchRow`, `Adw.EntryRow`, and `Adw.ActionRow` bound directly via `Gio.Settings.bind()`.
-- Exposes General preferences (`enable-logging`, `invert-slider`), Status Template strings (`status-automatic-active`, `status-automatic-inactive`, `status-custom-active`, `status-custom-inactive`) supporting `{time}` placeholders, and a dedicated Reset group that calls `settings.reset()` across all keys.
+- Exposes General preferences (`invert-slider`), Status Template strings (`status-automatic-active`, `status-automatic-inactive`, `status-custom-active`, `status-custom-inactive`) supporting `{time}` placeholders, and a Diagnostics group with debug logging (`enable-logging`) and a reset action that calls `settings.reset()` across all keys.
 - Schema files are compiled via `glib-compile-schemas schemas/` and packaged without non-runtime repository assets.
