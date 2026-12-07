@@ -1,6 +1,6 @@
 {
   "name": "gnome-night-light-slider",
-  "version": "1.0.0",
+  "version": "2.0.1",
   "description": "Add a slider for Night Light temperature to the Quick Settings menu.",
   "main": "extension.js",
   "type": "module",
