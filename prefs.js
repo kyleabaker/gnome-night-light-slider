@@ -62,19 +62,11 @@ export default class Prefs extends ExtensionPreferences {
       title: _('GNOME Night Light Slider'),
     });
 
-    // Settings group 1: General (Logging & Slider Inversion)
+    // Settings group 1: General (Slider Inversion)
     const generalGroup = new Adw.PreferencesGroup({
       title: _('General'),
       description: _('Configure extension behavior and slider orientation.'),
     });
-
-    this._addSwitchRow(
-      generalGroup,
-      settings,
-      ENABLE_LOGGING_KEY,
-      _('Enable Logging'),
-      _('Write diagnostic messages to the system journal.')
-    );
 
     this._addSwitchRow(
       generalGroup,
@@ -126,19 +118,25 @@ export default class Prefs extends ExtensionPreferences {
 
     page.add(templatesGroup);
 
-    // Settings group 3: Reset
-    const resetGroup = new Adw.PreferencesGroup({
-      title: _('Reset'),
+    // Settings group 3: Diagnostics (Logging & Reset)
+    const diagnosticsGroup = new Adw.PreferencesGroup({
+      title: _('Diagnostics'),
     });
 
-    const resetLabel = _('Reset all settings to their default values');
+    this._addSwitchRow(
+      diagnosticsGroup,
+      settings,
+      ENABLE_LOGGING_KEY,
+      _('Enable Logging'),
+      _('Write verbose debug logs to the GNOME Shell journal.')
+    );
+
     const resetButton = new Gtk.Button({
-      label: _('Reset'),
+      label: _('Reset to Defaults'),
       valign: Gtk.Align.CENTER,
-      tooltip_text: resetLabel,
+      tooltip_text: _('Reset all settings to their default values'),
       css_classes: ['destructive-action'],
     });
-    resetButton.update_property([Gtk.AccessibleProperty.LABEL], [resetLabel]);
     resetButton.connect('clicked', () => {
       for (const key of ALL_EXTENSION_SETTING_KEYS) {
         settings.reset(key);
@@ -146,16 +144,16 @@ export default class Prefs extends ExtensionPreferences {
     });
 
     const resetRow = new Adw.ActionRow({
-      title: _('Reset to Defaults'),
+      title: _('Restore Default Configuration'),
       subtitle: _(
-        'Restore all preferences and status templates to their default values.'
+        'Reset all slider, template, and logging preferences to their defaults.'
       ),
     });
     resetRow.add_suffix(resetButton);
     resetRow.set_activatable_widget(resetButton);
-    resetGroup.add(resetRow);
+    diagnosticsGroup.add(resetRow);
 
-    page.add(resetGroup);
+    page.add(diagnosticsGroup);
 
     window.add(page);
   }
