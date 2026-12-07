@@ -14,7 +14,7 @@ The extension integrates directly into GNOME Shell's **Quick Settings** status a
 2. **UI Container Hierarchy (`src/models/`):**
    - `NlsSystemIndicator`: Bridges the extension with `Main.panel.statusArea.quickSettings`, mounts the custom toggle via `addExternalIndicator()`, and safely suppresses/restores the stock Night Light toggle with visibility sync guards.
    - `NlsQuickMenuToggle`: Manages the primary quick toggle menu slot, `night-light-enabled` state binding, dynamic schedule status subtitle (refreshed on settings changes and a 30-second timer), temporary pause pill buttons (`5m`, `15m`, `30m`, `1h`) with countdown display, and the Display Settings action (`gnome-display-panel.desktop`).
-   - `NlsQuickSettingsItem`: Handles the Cairo-rendered temperature slider track, warm-to-cool gradient mapping, dynamic theme accent keyboard focus ring, pointer grab handling, and coalesced GSettings temperature writes.
+   - `NlsQuickSettingsItem`: Handles the Cairo-rendered temperature slider track, cool-to-warm gradient mapping (reversible via `invert-slider`), dynamic theme accent keyboard focus ring, pointer grab handling, and coalesced GSettings temperature writes.
 3. **Settings & Localization Layer (`src/settings/keys.js`, `src/utils/i18n.js` & `prefs.js`):** Exports pure schema/key constants shared safely across the Shell and Preferences processes (zero toolkit imports), paired with native two-way `Gio.Settings.bind()` bindings in the Libadwaita preferences window and `gettext` localization.
 4. **Theme, Solar & Utility Services (`src/utils/`):** Provides dynamic Cairo color computations, theme accent extraction, clamped Kelvin temperature math, pure solar ephemeris calculations, fully async cancellable GeoClue2 lookups, and conditional logging.
 
@@ -24,8 +24,11 @@ The extension integrates directly into GNOME Shell's **Quick Settings** status a
 
 ### A. Temperature Normalization (`temperature.js`)
 
-- Maps color temperature values between `1,700K` (warm night light) and `4,700K` (cool daylight), clamping out-of-range or non-finite inputs safely.
-- Supports bidirectional normalization (`0.0` to `1.0`) and denormalization with configurable slider inversion (`invert-slider` GSettings key): default places warmer temperatures on the left and cooler on the right; inverted places cooler on the left so sliding right increases redshift.
+- Maps color temperature values between `4,700K` (cool / 0% redshift) and `1,700K` (warm / 100% full redshift), clamping out-of-range or non-finite inputs safely.
+- Supports bidirectional normalization (`0.0` to `1.0`, left-to-right track position) and denormalization with configurable slider inversion (`invert-slider` GSettings key):
+  - **Default (`invert-slider = false`, matches GNOME Settings):** left (`0.0`) = `4,700K` (no redshift), right (`1.0`) = `1,700K` (full redshift).
+  - **Inverted (`invert-slider = true`):** left (`0.0`) = `1,700K` (full redshift), right (`1.0`) = `4,700K` (no redshift).
+- `NlsQuickSettingsItem` derives its Cairo gradient color stops directly from `Temperature.denormalize(0, inverted)` so the track gradient and slider thumb math share a single source of truth.
 
 ### B. Dynamic Theme Accent Extraction (`theme.js`)
 

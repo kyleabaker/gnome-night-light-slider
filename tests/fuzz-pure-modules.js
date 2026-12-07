@@ -201,27 +201,45 @@ for (const badVal of [
   }
 }
 
-// Verify canonical orientation & schema contract:
-// Default (inverted=false): left(0)=1700K (warm), right(1)=4700K (cool)
-// Inverted (inverted=true): left(0)=4700K (cool), right(1)=1700K (warm / sliding right increases redshift)
+// Verify canonical orientation & schema contract (matches GNOME Settings Night Light):
+// Lower Kelvin = higher redshift: 4700K (MAX_TEMP) = 0% / no redshift, 1700K (MIN_TEMP) = 100% / full redshift.
+// Default (inverted=false): left(0)=4700K (no redshift / cool), right(1)=1700K (full redshift / warm)
+// Inverted (inverted=true): left(0)=1700K (full redshift / warm), right(1)=4700K (no redshift / cool)
 check(
-  Temperature.normalize(1700, false) === 0 &&
-    Temperature.normalize(4700, false) === 1 &&
-    Temperature.denormalize(0, false) === 1700 &&
-    Temperature.denormalize(1, false) === 4700,
-  'Default (non-inverted) Temperature direction mismatch'
+  Temperature.normalize(4700, false) === 0 &&
+    Temperature.normalize(1700, false) === 1 &&
+    Temperature.denormalize(0, false) === 4700 &&
+    Temperature.denormalize(1, false) === 1700 &&
+    Temperature.normalize(4700) === 0 &&
+    Temperature.normalize(1700) === 1 &&
+    Temperature.denormalize(0) === 4700 &&
+    Temperature.denormalize(1) === 1700 &&
+    Temperature.normalize(3200, false) === 0.5 &&
+    Temperature.normalize(2700, false) > 0.5 &&
+    Temperature.normalize(3700, false) < 0.5 &&
+    Temperature.normalize(6500, false) === 0 &&
+    Temperature.normalize(1000, false) === 1,
+  'Default (non-inverted) Temperature direction mismatch (expected left=4700K/no redshift, right=1700K/full redshift)'
 );
 check(
-  Temperature.normalize(4700, true) === 0 &&
-    Temperature.normalize(1700, true) === 1 &&
-    Temperature.denormalize(0, true) === 4700 &&
-    Temperature.denormalize(1, true) === 1700,
-  'Inverted Temperature direction mismatch'
+  Temperature.normalize(1700, true) === 0 &&
+    Temperature.normalize(4700, true) === 1 &&
+    Temperature.denormalize(0, true) === 1700 &&
+    Temperature.denormalize(1, true) === 4700 &&
+    Temperature.normalize(3200, true) === 0.5 &&
+    Temperature.normalize(2700, true) < 0.5 &&
+    Temperature.normalize(3700, true) > 0.5 &&
+    Temperature.normalize(6500, true) === 1 &&
+    Temperature.normalize(1000, true) === 0,
+  'Inverted Temperature direction mismatch (expected left=1700K/full redshift, right=4700K/no redshift)'
 );
 
-// Round-trip & monotonicity across all valid integer Kelvin values [1700, 4700]
+// Round-trip, strict monotonicity, and mirror symmetry across all valid integer Kelvin values [1700, 4700]
 for (const inv of [false, true]) {
-  let prevNorm = inv ? 2 : -1;
+  // As Kelvin increases (1700K full redshift -> 4700K no redshift):
+  // - Default (inv=false): slider position strictly decreases (1 -> 0, right to left)
+  // - Inverted (inv=true): slider position strictly increases (0 -> 1, left to right)
+  let prevNorm = inv ? -1 : 2;
   for (let kelvin = 1700; kelvin <= 4700; kelvin++) {
     const norm = Temperature.normalize(kelvin, inv);
     const roundTrip = Temperature.denormalize(norm, inv);
@@ -230,9 +248,16 @@ for (const inv of [false, true]) {
       `Round-trip drift for ${kelvin}K (inverted=${inv}): got ${roundTrip}K`
     );
     check(
-      inv ? norm <= prevNorm : norm >= prevNorm,
+      inv ? norm > prevNorm : norm < prevNorm,
       `Monotonicity violation at ${kelvin}K (inverted=${inv}): ${norm} vs ${prevNorm}`
     );
+    if (!inv) {
+      const invNorm = Temperature.normalize(kelvin, true);
+      check(
+        Math.abs(norm + invNorm - 1) < 1e-12,
+        `Inversion symmetry violation at ${kelvin}K: ${norm} + ${invNorm} !== 1`
+      );
+    }
     prevNorm = norm;
   }
 }

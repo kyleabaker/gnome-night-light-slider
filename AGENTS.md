@@ -70,6 +70,12 @@ gnome-night-light-slider/
 - **Exponential Backoff & Cleanup:** D-Bus lookups (such as GeoClue location queries) must gate on user preferences, use cancellable exponential backoff retries, and stop/delete transient D-Bus clients in `finally`.
 - **Graceful Degradation:** Wrap fallback mechanisms around dynamic CSS theme extractions, `St.Settings` lookups, and `GSettings` queries (guarding map lookups with `Object.hasOwn`) to guarantee zero crashes in non-standard desktop environments.
 
+### 4. Slider Orientation Contract
+
+- **Direct Track Progress:** `NlsQuickSettingsItem._value` is always left-to-right progress in `[0.0, 1.0]` (`0` = left, `1` = right), and `_isInverted()` reflects `invert-slider` directly without negation.
+- **Physical Kelvin Scale:** Lower Kelvin is higher redshift (`1700K` / `MIN_TEMP` = 100% full redshift / warm; `4700K` / `MAX_TEMP` = 0% no redshift / cool).
+- **Default vs. Inverted (Do Not Flip):** Default (`invert-slider = false`) matches GNOME Settings: left (`0`) = `4700K` (no redshift), right (`1`) = `1700K` (full redshift). Inverted (`invert-slider = true`) reverses it: left (`0`) = `1700K` (full redshift), right (`1`) = `4700K` (no redshift). Keep gradient stops derived from `Temperature.denormalize(0, inverted)`.
+
 ---
 
 ## Build, Test & Release Commands

@@ -24,47 +24,70 @@
 'use strict';
 
 /**
- * Utility class for temperature normalization and denormalization supporting slider inversion.
+ * Utility class for clamping, normalizing, and denormalizing Night Light Kelvin temperatures.
+ *
+ * Physical scale: lower Kelvin means higher redshift (warmer); higher Kelvin means lower redshift (cooler).
+ * - `MIN_TEMP` (`1700K`): warmest / 100% (full) redshift.
+ * - `MAX_TEMP` (`4700K`): coolest / 0% (no) redshift.
+ *
+ * Canonical slider orientation matches GNOME Settings (Displays -> Night Light):
+ * - Default (`inverted = false`): left (`0`) = `MAX_TEMP` (`4700K`, no redshift),
+ *   right (`1`) = `MIN_TEMP` (`1700K`, full redshift).
+ * - Inverted (`inverted = true`): left (`0`) = `MIN_TEMP` (`1700K`, full redshift),
+ *   right (`1`) = `MAX_TEMP` (`4700K`, no redshift).
  */
 export class Temperature {
-  /** @type {number} */
+  /** Warmest temperature in Kelvin (100% / full redshift). @type {number} */
   static MIN_TEMP = 1700;
-  /** @type {number} */
+  /** Coolest temperature in Kelvin (0% / no redshift). @type {number} */
   static MAX_TEMP = 4700;
-  /** @type {number} */
+  /** Total span in Kelvin (`MAX_TEMP - MIN_TEMP`). @type {number} */
   static TEMP_RANGE = this.MAX_TEMP - this.MIN_TEMP;
 
   /**
-   * Normalize temperature to a clamped value in [0, 1].
-   * Default (`inverted = false`): 0 = warmest (MIN_TEMP / high redshift), 1 = coolest (MAX_TEMP).
-   * Inverted (`inverted = true`): 0 = coolest (MAX_TEMP), 1 = warmest (MIN_TEMP / sliding right increases redshift).
+   * Normalize a Kelvin temperature to a clamped left-to-right slider position in `[0, 1]`.
    *
-   * @param {number} temp
-   * @param {boolean} [inverted=false]
-   * @returns {number}
+   * - Default (`inverted = false`, matches GNOME Settings):
+   *   `0` (left) = `MAX_TEMP` (`4700K`, no redshift),
+   *   `1` (right) = `MIN_TEMP` (`1700K`, full redshift).
+   * - Inverted (`inverted = true`):
+   *   `0` (left) = `MIN_TEMP` (`1700K`, full redshift),
+   *   `1` (right) = `MAX_TEMP` (`4700K`, no redshift).
+   *
+   * @param {number} temp - Color temperature in Kelvin.
+   * @param {boolean} [inverted=false] - Whether the slider direction is inverted.
+   * @returns {number} Normalized left-to-right slider position in `[0, 1]` (`0.5` if non-finite).
    */
   static normalize(temp, inverted = false) {
     if (typeof temp !== 'number' || !Number.isFinite(temp)) {
       return 0.5;
     }
     const clamped = Math.max(this.MIN_TEMP, Math.min(this.MAX_TEMP, temp));
-    const ratio = (clamped - this.MIN_TEMP) / this.TEMP_RANGE;
-    return inverted ? 1 - ratio : ratio;
+    // Lower Kelvin = higher redshift: 4700K -> 0.0 (no redshift), 1700K -> 1.0 (full redshift).
+    const redshiftRatio = (this.MAX_TEMP - clamped) / this.TEMP_RANGE;
+    return inverted ? 1 - redshiftRatio : redshiftRatio;
   }
 
   /**
-   * Denormalize a value in [0, 1] to an integer Kelvin temperature in [MIN_TEMP, MAX_TEMP].
+   * Denormalize a left-to-right slider position in `[0, 1]` to an integer Kelvin temperature in `[MIN_TEMP, MAX_TEMP]`.
    *
-   * @param {number} value
-   * @param {boolean} [inverted=false]
-   * @returns {number}
+   * - Default (`inverted = false`, matches GNOME Settings):
+   *   `0` (left) = `MAX_TEMP` (`4700K`, no redshift),
+   *   `1` (right) = `MIN_TEMP` (`1700K`, full redshift).
+   * - Inverted (`inverted = true`):
+   *   `0` (left) = `MIN_TEMP` (`1700K`, full redshift),
+   *   `1` (right) = `MAX_TEMP` (`4700K`, no redshift).
+   *
+   * @param {number} value - Normalized left-to-right slider position in `[0, 1]`.
+   * @param {boolean} [inverted=false] - Whether the slider direction is inverted.
+   * @returns {number} Integer Kelvin temperature in `[MIN_TEMP, MAX_TEMP]`.
    */
   static denormalize(value, inverted = false) {
     const safeVal =
       typeof value === 'number' && Number.isFinite(value)
         ? Math.max(0, Math.min(1, value))
         : 0.5;
-    const val = inverted ? 1 - safeVal : safeVal;
-    return Math.round(val * this.TEMP_RANGE + this.MIN_TEMP);
+    const redshiftRatio = inverted ? 1 - safeVal : safeVal;
+    return Math.round(this.MAX_TEMP - redshiftRatio * this.TEMP_RANGE);
   }
 }

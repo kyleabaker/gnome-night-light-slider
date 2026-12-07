@@ -13,9 +13,10 @@
       <default>false</default>
       <summary>Invert Slider Direction</summary>
       <description>
-        Default direction places warmer temperatures (higher redshift) on the
-        left and cooler temperatures on the right. Enable to invert the slider
-        so sliding right increases redshift.
+        Default direction matches GNOME Settings, placing cooler temperatures
+        (4700K, no redshift) on the left and warmer temperatures (1700K, full
+        redshift) on the right. Enable to invert the slider so full redshift
+        (1700K) is on the left and no redshift (4700K) is on the right.
       </description>
     </key>
     <key type="s" name="status-automatic-active">

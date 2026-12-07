@@ -81,7 +81,9 @@ export default class Prefs extends ExtensionPreferences {
       settings,
       INVERT_SLIDER_KEY,
       _('Invert Slider Direction'),
-      _('Slide right to increase warmth (redshift).')
+      _(
+        'Place full redshift (warmer) on the left and no redshift (cooler) on the right.'
+      )
     );
 
     page.add(generalGroup);
