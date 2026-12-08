@@ -85,6 +85,166 @@ function formatTemplate(template, values) {
   });
 }
 
+/**
+ * Resolve a status template string from extension preferences or localized default fallback.
+ *
+ * @param {'automatic' | 'custom' | 'manual' | 'fallback'} category
+ * @param {'active' | 'inactive'} state
+ * @param {Gio.Settings | null} extensionSettings
+ * @param {(str: string) => string} translate
+ * @returns {string}
+ */
+function resolveStatusTemplate(category, state, extensionSettings, translate) {
+  if (!extensionSettings) {
+    return translate(DEFAULT_TEMPLATES[category][state]);
+  }
+  const prefKey = `status-${category}-${state}`;
+  try {
+    if (extensionSettings.settings_schema?.has_key(prefKey)) {
+      const customVal = extensionSettings.get_string(prefKey);
+      const sanitized = customVal?.replace(/[\r\n\0]+/g, ' ').trim();
+      if (sanitized) {
+        return sanitized.slice(0, MAX_TEMPLATE_LENGTH);
+      }
+    }
+  } catch {
+    // Fall back to default if preference lookup fails
+  }
+  return translate(DEFAULT_TEMPLATES[category][state]);
+}
+
+/**
+ * Normalize an hour double into `[0, 24)`, falling back to a default if non-finite.
+ *
+ * @param {number} hour
+ * @param {number} fallback
+ * @returns {number}
+ */
+function normalizeHour(hour, fallback) {
+  return typeof hour === 'number' && Number.isFinite(hour)
+    ? ((hour % 24) + 24) % 24
+    : fallback;
+}
+
+/**
+ * Read and normalize a schedule hour key from GSettings, returning `fallback` on failure.
+ *
+ * @param {Gio.Settings} colorSettings
+ * @param {string} key
+ * @param {number} fallback
+ * @returns {number}
+ */
+function readScheduleHour(colorSettings, key, fallback) {
+  try {
+    return normalizeHour(colorSettings.get_double(key), fallback);
+  } catch {
+    return fallback;
+  }
+}
+
+/**
+ * Resolve automatic sunrise/sunset schedule bounds from cached GeoClue coordinates.
+ * Sets `polarDay` when there is 24-hour daylight with no sunset transition today.
+ *
+ * @returns {{ start: number, end: number, polarDay: boolean }}
+ */
+function resolveAutomaticSchedule() {
+  try {
+    const isLocationEnabled = ColorSettings.isLocationServiceEnabled();
+    const loc = _cachedGeoclueLocation;
+
+    if (
+      !isLocationEnabled ||
+      !loc ||
+      !Number.isFinite(loc.lat) ||
+      !Number.isFinite(loc.lon)
+    ) {
+      logger.log(
+        `Automatic schedule falling back to default hours (18:00 / 06:00). Reason: isLocationEnabled=${isLocationEnabled}, hasCachedLocation=${Boolean(loc)}`
+      );
+      return {
+        start: DEFAULT_SUNSET_HOUR,
+        end: DEFAULT_SUNRISE_HOUR,
+        polarDay: false,
+      };
+    }
+
+    const sunTimes = calculateSunTimes(loc.lat, loc.lon);
+    if (sunTimes.sunrise === 0.0 && sunTimes.sunset === 24.0) {
+      return {
+        start: DEFAULT_SUNSET_HOUR,
+        end: DEFAULT_SUNRISE_HOUR,
+        polarDay: true,
+      };
+    }
+
+    const start = normalizeHour(sunTimes.sunset, DEFAULT_SUNSET_HOUR);
+    const end = normalizeHour(sunTimes.sunrise, DEFAULT_SUNRISE_HOUR);
+    logger.debug(
+      `Using dynamic sun times -> Sunset: ${start.toFixed(2)}, Sunrise: ${end.toFixed(2)}`
+    );
+    return { start, end, polarDay: false };
+  } catch (/** @type {any} */ e) {
+    logger.error(
+      'Error evaluating automatic sun times, falling back to default hours:',
+      e
+    );
+    return {
+      start: DEFAULT_SUNSET_HOUR,
+      end: DEFAULT_SUNRISE_HOUR,
+      polarDay: false,
+    };
+  }
+}
+
+/**
+ * Resolve custom schedule bounds from GSettings with safe defaults.
+ *
+ * @param {Gio.Settings} colorSettings
+ * @returns {{ start: number, end: number, polarDay: boolean }}
+ */
+function resolveCustomSchedule(colorSettings) {
+  return {
+    start: readScheduleHour(
+      colorSettings,
+      NIGHT_LIGHT_SCHEDULE_FROM_KEY,
+      DEFAULT_SUNSET_HOUR
+    ),
+    end: readScheduleHour(
+      colorSettings,
+      NIGHT_LIGHT_SCHEDULE_TO_KEY,
+      DEFAULT_SUNRISE_HOUR
+    ),
+    polarDay: false,
+  };
+}
+
+/**
+ * Determine whether the schedule window `[start, end)` (modulo 24h) is active
+ * and format the remaining time until the next transition.
+ *
+ * @param {number} start
+ * @param {number} end
+ * @param {number} currentHours
+ * @returns {{ active: boolean, timeStr: string }}
+ */
+function evaluateScheduleWindow(start, end, currentHours) {
+  const active =
+    start < end
+      ? currentHours >= start && currentHours < end
+      : currentHours >= start || currentHours < end;
+
+  const rawDiff = (active ? end : start) - currentHours;
+  const diffHours = ((rawDiff % 24) + 24) % 24;
+
+  const totalMinutes = Math.round(diffHours * 60);
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  const timeStr = hours > 0 ? `${hours}h ${minutes}m` : `${minutes}m`;
+
+  return { active, timeStr };
+}
+
 export class ColorSettings {
   /**
    * Clear any cached GeoClue coordinates and location GSettings from memory (e.g. on extension disable).
@@ -213,165 +373,80 @@ export class ColorSettings {
     translate = (s) => s
   ) {
     let enabled = false;
-    let automatic;
-
-    /**
-     * Helper to resolve template string from extension preferences or default fallback.
-     *
-     * @param {string} category
-     * @param {'active' | 'inactive'} state
-     * @returns {string}
-     */
-    const resolveTemplate = (category, state) => {
-      const prefKey = `status-${category}-${state}`;
-      if (extensionSettings) {
-        try {
-          if (extensionSettings.settings_schema?.has_key(prefKey)) {
-            const customVal = extensionSettings.get_string(prefKey);
-            const sanitized = customVal?.replace(/[\r\n\0]+/g, ' ').trim();
-            if (sanitized) {
-              return sanitized.slice(0, MAX_TEMPLATE_LENGTH);
-            }
-          }
-        } catch {
-          // Fall back to default if preference lookup fails
-        }
-      }
-      return translate(
-        DEFAULT_TEMPLATES[
-          /** @type {keyof typeof DEFAULT_TEMPLATES} */ (category)
-        ][/** @type {any} */ (state)]
-      );
-    };
-
-    /**
-     * Normalize an hour double into [0, 24), falling back to a default if non-finite.
-     *
-     * @param {number} hour
-     * @param {number} fallback
-     * @returns {number}
-     */
-    const normHour = (hour, fallback) =>
-      typeof hour === 'number' && Number.isFinite(hour)
-        ? ((hour % 24) + 24) % 24
-        : fallback;
 
     try {
       // 1. Read core Night Light GSettings states
       enabled = colorSettings.get_boolean(NIGHT_LIGHT_ENABLED_KEY);
-      automatic = colorSettings.get_boolean(NIGHT_LIGHT_SCHEDULE_AUTOMATIC_KEY);
+      const automatic = colorSettings.get_boolean(
+        NIGHT_LIGHT_SCHEDULE_AUTOMATIC_KEY
+      );
 
       if (!enabled) {
-        const template = resolveTemplate('fallback', 'inactive');
-        return formatTemplate(template, {});
-      }
-
-      // Default fallback schedule times (6:00 PM sunset / 6:00 AM sunrise)
-      let start = DEFAULT_SUNSET_HOUR;
-      let end = DEFAULT_SUNRISE_HOUR;
-
-      if (automatic) {
-        // 2. Automatic mode: Resolve schedule dynamically via GeoClue coordinates & Sun calculation
-        try {
-          const isLocationEnabled = ColorSettings.isLocationServiceEnabled();
-
-          if (
-            isLocationEnabled &&
-            _cachedGeoclueLocation &&
-            Number.isFinite(_cachedGeoclueLocation.lat) &&
-            Number.isFinite(_cachedGeoclueLocation.lon)
-          ) {
-            // Valid location service enabled and cached coordinates available
-            const sunTimes = calculateSunTimes(
-              _cachedGeoclueLocation.lat,
-              _cachedGeoclueLocation.lon
-            );
-            if (sunTimes.sunrise === 0.0 && sunTimes.sunset === 24.0) {
-              // Polar day: 24-hour daylight with no sunset transition today
-              const template = resolveTemplate('fallback', 'inactive');
-              return formatTemplate(template, {});
-            }
-            start = normHour(sunTimes.sunset, DEFAULT_SUNSET_HOUR);
-            end = normHour(sunTimes.sunrise, DEFAULT_SUNRISE_HOUR);
-            logger.debug(
-              `Using dynamic sun times -> Sunset: ${start.toFixed(2)}, Sunrise: ${end.toFixed(2)}`
-            );
-          } else {
-            // Fallback triggered: Location services disabled or coordinates not yet cached
-            logger.log(
-              `Automatic schedule falling back to default hours (18:00 / 06:00). Reason: isLocationEnabled=${isLocationEnabled}, hasCachedLocation=${!!_cachedGeoclueLocation}`
-            );
-          }
-        } catch (/** @type {any} */ e) {
-          logger.error(
-            'Error evaluating automatic sun times, falling back to default hours:',
-            e
-          );
-          start = DEFAULT_SUNSET_HOUR;
-          end = DEFAULT_SUNRISE_HOUR;
-        }
-      } else {
-        // 3. Custom schedule mode: Retrieve user-configured start and end times from GSettings
-        try {
-          start = normHour(
-            colorSettings.get_double(NIGHT_LIGHT_SCHEDULE_FROM_KEY),
-            DEFAULT_SUNSET_HOUR
-          );
-        } catch {
-          // Keep default if key read fails
-        }
-
-        try {
-          end = normHour(
-            colorSettings.get_double(NIGHT_LIGHT_SCHEDULE_TO_KEY),
-            DEFAULT_SUNRISE_HOUR
-          );
-        } catch {
-          // Keep default if key read fails
-        }
-      }
-
-      // 4. Check if custom schedule is configured as a manual toggle (start and end times are identical)
-      const hourDiff = Math.abs(start - end);
-      const circularDiff = Math.min(hourDiff, 24 - hourDiff);
-      const isManual = !automatic && circularDiff < MANUAL_OVERRIDE_EPSILON;
-      if (isManual) {
-        const template = resolveTemplate(
-          'manual',
-          enabled ? 'active' : 'inactive'
+        const template = resolveStatusTemplate(
+          'fallback',
+          'inactive',
+          extensionSettings,
+          translate
         );
         return formatTemplate(template, {});
       }
 
-      // 5. Calculate active status and remaining time until next state transition (sunset/sunrise or schedule change)
+      // 2. Resolve schedule start (sunset/from) and end (sunrise/to) hours
+      const schedule = automatic
+        ? resolveAutomaticSchedule()
+        : resolveCustomSchedule(colorSettings);
+
+      if (schedule.polarDay) {
+        // Polar day: 24-hour daylight with no sunset transition today
+        const template = resolveStatusTemplate(
+          'fallback',
+          'inactive',
+          extensionSettings,
+          translate
+        );
+        return formatTemplate(template, {});
+      }
+
+      // 3. Check if custom schedule is configured as a manual toggle (start and end times are identical)
+      const hourDiff = Math.abs(schedule.start - schedule.end);
+      const circularDiff = Math.min(hourDiff, 24 - hourDiff);
+      if (!automatic && circularDiff < MANUAL_OVERRIDE_EPSILON) {
+        const template = resolveStatusTemplate(
+          'manual',
+          'active',
+          extensionSettings,
+          translate
+        );
+        return formatTemplate(template, {});
+      }
+
+      // 4. Calculate active status and remaining time until next state transition
       const now = new Date();
       const currentHours = now.getHours() + now.getMinutes() / 60;
+      const { active, timeStr } = evaluateScheduleWindow(
+        schedule.start,
+        schedule.end,
+        currentHours
+      );
 
-      const active =
-        start < end
-          ? currentHours >= start && currentHours < end
-          : currentHours >= start || currentHours < end;
-
-      const rawDiff = (active ? end : start) - currentHours;
-      const diffHours = ((rawDiff % 24) + 24) % 24;
-
-      const totalMinutes = Math.round(diffHours * 60);
-      const hours = Math.floor(totalMinutes / 60);
-      const minutes = totalMinutes % 60;
-
-      const timeStr = hours > 0 ? `${hours}h ${minutes}m` : `${minutes}m`;
-
-      // 6. Resolve template and format with dynamic substitution values
+      // 5. Resolve template and format with dynamic substitution values
       const mode = automatic ? 'automatic' : 'custom';
       const state = active ? 'active' : 'inactive';
-      const template = resolveTemplate(mode, state);
+      const template = resolveStatusTemplate(
+        mode,
+        state,
+        extensionSettings,
+        translate
+      );
 
       return formatTemplate(template, { time: timeStr });
     } catch (/** @type {any} */ e) {
       logger.error('Failed to calculate schedule status:', e);
-      const template = resolveTemplate(
+      const template = resolveStatusTemplate(
         'fallback',
-        enabled ? 'active' : 'inactive'
+        enabled ? 'active' : 'inactive',
+        extensionSettings,
+        translate
       );
       return formatTemplate(template, {});
     }

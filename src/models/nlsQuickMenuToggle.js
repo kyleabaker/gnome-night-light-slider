@@ -238,13 +238,13 @@ export const NlsQuickMenuToggle = GObject.registerClass(
                 !ColorSettings.hasCachedLocation() &&
                 !this._locationRetryTimeoutId &&
                 !this._locationLookupInProgress &&
-                ColorSettings.shouldQueryLocation(this._settings)
+                ColorSettings.shouldQueryLocation(this._settings ?? null)
               ) {
                 void this._initLocationCache();
               } else if (
                 (key === NIGHT_LIGHT_ENABLED_KEY ||
                   key === NIGHT_LIGHT_SCHEDULE_AUTOMATIC_KEY) &&
-                !ColorSettings.shouldQueryLocation(this._settings) &&
+                !ColorSettings.shouldQueryLocation(this._settings ?? null) &&
                 this._locationRetryTimeoutId
               ) {
                 GLib.Source.remove(this._locationRetryTimeoutId);
@@ -312,7 +312,7 @@ export const NlsQuickMenuToggle = GObject.registerClass(
       if (
         !this._locationCancellable ||
         this._locationCancellable.is_cancelled() ||
-        !ColorSettings.shouldQueryLocation(this._settings)
+        !ColorSettings.shouldQueryLocation(this._settings ?? null)
       ) {
         return;
       }
@@ -332,7 +332,7 @@ export const NlsQuickMenuToggle = GObject.registerClass(
         retries > 0 &&
         this._locationCancellable &&
         !this._locationCancellable.is_cancelled() &&
-        ColorSettings.shouldQueryLocation(this._settings)
+        ColorSettings.shouldQueryLocation(this._settings ?? null)
       ) {
         if (this._locationRetryTimeoutId) {
           GLib.Source.remove(this._locationRetryTimeoutId);
@@ -382,9 +382,9 @@ export const NlsQuickMenuToggle = GObject.registerClass(
       }
       this._settings?.set_boolean(NIGHT_LIGHT_ENABLED_KEY, false);
 
-      for (const item of this._pauseButtons) {
+      this._pauseButtons?.forEach((item) => {
         item.btn.checked = item.btn === selectedBtn;
-      }
+      });
       this._activePauseButton = selectedBtn;
       this._pauseSecondsRemaining = totalSeconds;
 
@@ -440,9 +440,9 @@ export const NlsQuickMenuToggle = GObject.registerClass(
         );
       }
 
-      for (const item of this._pauseButtons) {
+      this._pauseButtons?.forEach((item) => {
         item.btn.checked = false;
-      }
+      });
       this._activePauseButton = null;
       this._pauseCountdownLabel?.hide();
 
@@ -485,9 +485,9 @@ export const NlsQuickMenuToggle = GObject.registerClass(
         this._headerIcon = null;
       }
 
-      for (const item of this._pauseButtons) {
+      this._pauseButtons?.forEach((item) => {
         item.btn.disconnectObject(this);
-      }
+      });
       this._pauseButtons = [];
       this._activePauseButton = null;
 

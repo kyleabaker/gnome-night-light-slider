@@ -369,6 +369,59 @@ check(
   'Bound translator failed'
 );
 
+// Verify manual override (identical / 24h-equivalent custom schedule bounds)
+for (const [fromHr, toHr] of [
+  [12.0, 12.0],
+  [0.0, 24.0],
+  [23.9999, 0.0],
+]) {
+  const manualOut = ColorSettings.getNightLightScheduleStatus(
+    /** @type {any} */ ({
+      /** @param {string} k */
+      get_boolean: (k) => k === 'night-light-enabled',
+      /** @param {string} k */
+      get_double: (k) => (k === 'night-light-schedule-from' ? fromHr : toHr),
+    }),
+    null
+  );
+  check(
+    manualOut === 'Active (Manual override)',
+    `Expected manual override for (${fromHr}, ${toHr}), got "${manualOut}"`
+  );
+}
+
+// Verify fallback when GSettings reads throw
+const throwingDoubleOut = ColorSettings.getNightLightScheduleStatus(
+  /** @type {any} */ ({
+    /** @param {string} k */
+    get_boolean: (k) => k === 'night-light-enabled',
+    get_double: () => {
+      throw new Error('simulated read failure');
+    },
+  }),
+  null
+);
+check(
+  /^Turns (on|off) in (\d+h )?\d+m$/.test(throwingDoubleOut),
+  `Expected default custom schedule on get_double failure, got "${throwingDoubleOut}"`
+);
+
+const throwingBoolOut = ColorSettings.getNightLightScheduleStatus(
+  /** @type {any} */ ({
+    /** @param {string} k */
+    get_boolean: (k) => {
+      if (k === 'night-light-enabled') return true;
+      throw new Error('simulated failure');
+    },
+    get_double: () => 18.0,
+  }),
+  null
+);
+check(
+  throwingBoolOut === 'Night Light active',
+  `Expected active fallback on get_boolean failure, got "${throwingBoolOut}"`
+);
+
 // Verify ColorSettings respects translate callback on default/fallback templates
 const trDisabledOut = ColorSettings.getNightLightScheduleStatus(
   /** @type {any} */ ({
