@@ -82,47 +82,39 @@ const LocationProxy = Gio.DBusProxy.makeProxyWrapper(GeoClueLocationInterface);
  * @returns {Promise<any>}
  */
 function createProxyAsync(ProxyClass, bus, name, objectPath, cancellable) {
-  return new Promise((resolve, reject) => {
-    new ProxyClass(
-      bus,
-      name,
-      objectPath,
-      (/** @type {any} */ proxy, /** @type {any} */ error) => {
-        if (error) {
-          reject(error);
-        } else {
-          resolve(proxy);
-        }
-      },
-      cancellable,
-      Gio.DBusProxyFlags.NONE
-    );
-  });
+  return ProxyClass.newAsync(
+    bus,
+    name,
+    objectPath,
+    cancellable,
+    Gio.DBusProxyFlags.NONE
+  );
 }
 
 /**
  * Asynchronously invoke a D-Bus method with explicit timeout and cancellable support.
  *
- * @param {Gio.DBusConnection} bus
- * @param {string} busName
- * @param {string} objectPath
- * @param {string} interfaceName
- * @param {string} methodName
- * @param {GLib.Variant | null} parameters
- * @param {number} timeoutMsec
- * @param {Gio.Cancellable | null} cancellable
+ * @param {object} options
+ * @param {Gio.DBusConnection} options.bus
+ * @param {string} options.busName
+ * @param {string} options.objectPath
+ * @param {string} options.interfaceName
+ * @param {string} options.methodName
+ * @param {GLib.Variant | null} options.parameters
+ * @param {number} [options.timeoutMsec=DBUS_TIMEOUT_MS]
+ * @param {Gio.Cancellable | null} [options.cancellable=null]
  * @returns {Promise<GLib.Variant | null>}
  */
-function dbusCallAsync(
+function dbusCallAsync({
   bus,
   busName,
   objectPath,
   interfaceName,
   methodName,
   parameters,
-  timeoutMsec,
-  cancellable
-) {
+  timeoutMsec = DBUS_TIMEOUT_MS,
+  cancellable = null,
+}) {
   return new Promise((resolve, reject) => {
     bus.call(
       busName,
@@ -143,6 +135,73 @@ function dbusCallAsync(
       }
     );
   });
+}
+
+/**
+ * Invoke a promisified D-Bus proxy method, forwarding `cancellable` when valid.
+ *
+ * @param {any} proxy
+ * @param {string} methodName
+ * @param {Gio.Cancellable | null} cancellable
+ * @returns {Promise<any>}
+ */
+function callProxyMethod(proxy, methodName, cancellable) {
+  return cancellable instanceof Gio.Cancellable
+    ? proxy[methodName](cancellable)
+    : proxy[methodName]();
+}
+
+/**
+ * Validate geodetic coordinates against finite latitude and longitude bounds.
+ *
+ * @param {unknown} lat
+ * @param {unknown} lon
+ * @returns {GeoCoordinates | null}
+ */
+function parseValidCoordinates(lat, lon) {
+  if (
+    typeof lat !== 'number' ||
+    typeof lon !== 'number' ||
+    !Number.isFinite(lat) ||
+    !Number.isFinite(lon)
+  ) {
+    return null;
+  }
+  if (lat < -90 || lat > 90 || lon < -180 || lon > 180) {
+    return null;
+  }
+  return { lat, lon };
+}
+
+/**
+ * Stop and delete a transient GeoClue2 client, ignoring errors if the service vanished.
+ *
+ * @param {any} manager
+ * @param {any} client
+ * @param {string | null} clientPath
+ * @param {boolean} clientStarted
+ * @returns {Promise<void>}
+ */
+async function cleanupGeoclueClient(
+  manager,
+  client,
+  clientPath,
+  clientStarted
+) {
+  if (client && clientStarted) {
+    try {
+      await client.StopAsync();
+    } catch {
+      // Ignore cleanup error if service vanished
+    }
+  }
+  if (manager && clientPath) {
+    try {
+      await manager.DeleteClientAsync(clientPath);
+    } catch {
+      // Ignore cleanup error if client already removed
+    }
+  }
 }
 
 /**
@@ -178,30 +237,31 @@ export async function getGeoclueLocation(cancellable = null) {
       cancellable
     );
 
-    [clientPath] =
-      cancellable instanceof Gio.Cancellable
-        ? await manager.GetClientAsync(cancellable)
-        : await manager.GetClientAsync();
+    [clientPath] = await callProxyMethod(
+      manager,
+      'GetClientAsync',
+      cancellable
+    );
 
     if (!clientPath || cancellable?.is_cancelled()) {
       return null;
     }
 
     // Set DesktopId asynchronously BEFORE starting the client
-    await dbusCallAsync(
-      Gio.DBus.system,
-      GEOCLUE_BUS_NAME,
-      clientPath,
-      'org.freedesktop.DBus.Properties',
-      'Set',
-      new GLib.Variant('(ssv)', [
+    await dbusCallAsync({
+      bus: Gio.DBus.system,
+      busName: GEOCLUE_BUS_NAME,
+      objectPath: clientPath,
+      interfaceName: 'org.freedesktop.DBus.Properties',
+      methodName: 'Set',
+      parameters: new GLib.Variant('(ssv)', [
         'org.freedesktop.GeoClue2.Client',
         'DesktopId',
         new GLib.Variant('s', 'org.gnome.Shell'),
       ]),
-      DBUS_TIMEOUT_MS,
-      cancellable
-    );
+      timeoutMsec: DBUS_TIMEOUT_MS,
+      cancellable,
+    });
 
     if (cancellable?.is_cancelled()) {
       return null;
@@ -216,11 +276,7 @@ export async function getGeoclueLocation(cancellable = null) {
     );
 
     // Start location updates safely now that DesktopId is set
-    if (cancellable instanceof Gio.Cancellable) {
-      await client.StartAsync(cancellable);
-    } else {
-      await client.StartAsync();
-    }
+    await callProxyMethod(client, 'StartAsync', cancellable);
     clientStarted = true;
 
     if (cancellable?.is_cancelled()) {
@@ -241,41 +297,13 @@ export async function getGeoclueLocation(cancellable = null) {
       cancellable
     );
 
-    const lat = location.Latitude;
-    const lon = location.Longitude;
-    if (
-      typeof lat !== 'number' ||
-      typeof lon !== 'number' ||
-      !Number.isFinite(lat) ||
-      !Number.isFinite(lon) ||
-      lat < -90 ||
-      lat > 90 ||
-      lon < -180 ||
-      lon > 180
-    ) {
-      return null;
-    }
-
-    return { lat, lon };
+    return parseValidCoordinates(location.Latitude, location.Longitude);
   } catch (e) {
     if (!cancellable?.is_cancelled()) {
       logger.error('GeoClue lookup failed:', e);
     }
     return null;
   } finally {
-    if (client && clientStarted) {
-      try {
-        await client.StopAsync();
-      } catch {
-        // Ignore cleanup error if service vanished
-      }
-    }
-    if (manager && clientPath) {
-      try {
-        await manager.DeleteClientAsync(clientPath);
-      } catch {
-        // Ignore cleanup error if client already removed
-      }
-    }
+    await cleanupGeoclueClient(manager, client, clientPath, clientStarted);
   }
 }

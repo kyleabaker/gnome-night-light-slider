@@ -58,6 +58,183 @@ const ACCENT_ENUM_MAP = {
   108: ACCENT_COLOR_MAP.brown,
 };
 
+/**
+ * Normalize a 0-255 color object into a `[r, g, b, a]` tuple in `[0.0, 1.0]`.
+ *
+ * @param {{ red: number, green: number, blue: number, alpha?: number }} col
+ * @returns {number[]}
+ */
+function normalizeRgba(col) {
+  return [
+    col.red / 255,
+    col.green / 255,
+    col.blue / 255,
+    col.alpha !== undefined ? col.alpha / 255 : 1.0,
+  ];
+}
+
+/**
+ * Return true when a color object represents fully transparent black `(0, 0, 0, 0)`.
+ *
+ * @param {{ red: number, green: number, blue: number, alpha?: number }} col
+ * @returns {boolean}
+ */
+function isTransparentBlack(col) {
+  return col.red === 0 && col.green === 0 && col.blue === 0 && col.alpha === 0;
+}
+
+/**
+ * Primary fallback: read the native accent color from `St.ThemeContext`.
+ *
+ * @param {any} contextWidget
+ * @returns {number[] | null}
+ */
+function getAccentFromThemeContext(contextWidget) {
+  try {
+    const themeContext = Theme.getThemeContext(contextWidget);
+    if (!themeContext || typeof themeContext.get_accent_color !== 'function') {
+      return null;
+    }
+    const [accentColor] = themeContext.get_accent_color();
+    if (accentColor && !isTransparentBlack(accentColor)) {
+      return normalizeRgba(accentColor);
+    }
+  } catch {
+    // Continue to fallback strategies
+  }
+  return null;
+}
+
+/**
+ * Secondary fallback: inspect the context widget's theme node for box-shadow or outline color.
+ *
+ * @param {any} contextWidget
+ * @returns {number[] | null}
+ */
+function getAccentFromWidgetNode(contextWidget) {
+  try {
+    if (!contextWidget || typeof contextWidget.get_theme_node !== 'function') {
+      return null;
+    }
+    const themeNode = contextWidget.get_theme_node();
+    if (!themeNode) {
+      return null;
+    }
+    const shadow =
+      typeof themeNode.get_box_shadow === 'function'
+        ? themeNode.get_box_shadow()
+        : null;
+    if (shadow?.color && shadow.color.alpha > 0) {
+      return normalizeRgba(shadow.color);
+    }
+    const outline =
+      typeof themeNode.get_outline_color === 'function'
+        ? themeNode.get_outline_color()
+        : null;
+    if (outline && outline.alpha > 0) {
+      return normalizeRgba(outline);
+    }
+  } catch {
+    // Continue to fallback strategies
+  }
+  return null;
+}
+
+/**
+ * Extract a non-grayscale background color from a checked Quick Settings toggle child.
+ *
+ * @param {any} child
+ * @returns {number[] | null}
+ */
+function getCheckedChildAccent(child) {
+  if (!child.checked || typeof child.get_theme_node !== 'function') {
+    return null;
+  }
+  const col = child.get_theme_node()?.get_background_color();
+  if (!col || isTransparentBlack(col)) {
+    return null;
+  }
+  const isGrayscale = col.red === col.green && col.green === col.blue;
+  return isGrayscale ? null : normalizeRgba(col);
+}
+
+/**
+ * Tertiary fallback: inspect active Quick Settings toggles on the stage for a live accent background.
+ *
+ * @returns {number[] | null}
+ */
+function getAccentFromActiveToggle() {
+  try {
+    /** @type {any} */
+    const quickSettings = Main?.panel?.statusArea?.quickSettings;
+    const children = quickSettings?._grid?.get_children() ?? [];
+    for (const child of children) {
+      const accent = getCheckedChildAccent(child);
+      if (accent) {
+        return accent;
+      }
+    }
+  } catch {
+    // Continue to fallback strategies
+  }
+  return null;
+}
+
+/**
+ * Quaternary fallback: map `St.Settings.accent_color` enum to an RGBA tuple.
+ *
+ * @returns {number[] | null}
+ */
+function getAccentFromStSettings() {
+  try {
+    if (typeof St?.Settings?.get !== 'function') {
+      return null;
+    }
+    const accentEnum = St.Settings.get().accent_color;
+    if (
+      accentEnum !== undefined &&
+      Object.hasOwn(ACCENT_ENUM_MAP, accentEnum)
+    ) {
+      return ACCENT_ENUM_MAP[
+        /** @type {keyof typeof ACCENT_ENUM_MAP} */ (accentEnum)
+      ];
+    }
+  } catch {
+    // Continue to fallback strategies
+  }
+  return null;
+}
+
+/**
+ * Quinary fallback: read `accent-color` from `org.gnome.desktop.interface` GSettings.
+ *
+ * @returns {number[] | null}
+ */
+function getAccentFromInterfaceSettings() {
+  try {
+    if (!Theme._interfaceSettings) {
+      const schemaSource = Gio.SettingsSchemaSource.get_default();
+      const schemaObj = schemaSource?.lookup(DESKTOP_INTERFACE_SCHEMA, true);
+      if (schemaObj) {
+        Theme._interfaceSettings = new Gio.Settings({
+          settings_schema: schemaObj,
+        });
+      }
+    }
+    const themeAccentColor =
+      Theme._interfaceSettings?.get_string(ACCENT_COLOR_KEY);
+    const colorKey = /** @type {keyof typeof ACCENT_COLOR_MAP} */ (
+      themeAccentColor
+    );
+    if (colorKey && Object.hasOwn(ACCENT_COLOR_MAP, colorKey)) {
+      return ACCENT_COLOR_MAP[colorKey];
+    }
+  } catch {
+    // Continue to final fallback
+  }
+  return null;
+}
+
 export class Theme {
   /** @type {St.Widget | null} */
   static _accentProvider = null;
@@ -128,12 +305,7 @@ export class Theme {
         const col = themeNode.get_background_color();
         // If a valid color was resolved by the stylesheet
         if (col && col.alpha > 0) {
-          return [
-            col.red / 255,
-            col.green / 255,
-            col.blue / 255,
-            col.alpha / 255,
-          ];
+          return normalizeRgba(col);
         }
       }
     } catch {
@@ -151,146 +323,13 @@ export class Theme {
    * @returns {number[]} [r, g, b, a] normalized to 0.0 - 1.0
    */
   static getThemeAccentColorFallbacks(contextWidget) {
-    // 1. Primary: Extract directly from active St.ThemeContext (GNOME Shell native accent color)
-    try {
-      const themeContext = Theme.getThemeContext(contextWidget);
-
-      if (themeContext && typeof themeContext.get_accent_color === 'function') {
-        const [accentColor] = themeContext.get_accent_color();
-        if (
-          accentColor &&
-          !(
-            accentColor.red === 0 &&
-            accentColor.green === 0 &&
-            accentColor.blue === 0 &&
-            accentColor.alpha === 0
-          )
-        ) {
-          return [
-            accentColor.red / 255,
-            accentColor.green / 255,
-            accentColor.blue / 255,
-            accentColor.alpha !== undefined ? accentColor.alpha / 255 : 1.0,
-          ];
-        }
-      }
-    } catch {
-      // Continue to fallback strategies
-    }
-
-    // 2. Secondary: Inspect current theme node for outline or box-shadow color
-    try {
-      if (typeof contextWidget?.get_theme_node === 'function') {
-        const themeNode = contextWidget.get_theme_node();
-        if (themeNode) {
-          const shadow =
-            typeof themeNode.get_box_shadow === 'function'
-              ? themeNode.get_box_shadow()
-              : null;
-          if (shadow?.color && shadow.color.alpha > 0) {
-            const col = shadow.color;
-            return [
-              col.red / 255,
-              col.green / 255,
-              col.blue / 255,
-              col.alpha / 255,
-            ];
-          }
-          const outline =
-            typeof themeNode.get_outline_color === 'function'
-              ? themeNode.get_outline_color()
-              : null;
-          if (outline && outline.alpha > 0) {
-            return [
-              outline.red / 255,
-              outline.green / 255,
-              outline.blue / 255,
-              outline.alpha / 255,
-            ];
-          }
-        }
-      }
-    } catch {
-      // Continue to fallback strategies
-    }
-
-    // 3. Tertiary: Try to find any active quick settings toggle on the stage holding the live accent background
-    try {
-      /** @type {any} */
-      const quickSettings = Main?.panel?.statusArea?.quickSettings;
-      if (quickSettings?._grid) {
-        const children = quickSettings._grid.get_children();
-        for (const child of children) {
-          if (child.checked && typeof child.get_theme_node === 'function') {
-            const node = child.get_theme_node();
-            if (node) {
-              const col = node.get_background_color();
-              if (
-                col &&
-                !(
-                  col.red === 0 &&
-                  col.green === 0 &&
-                  col.blue === 0 &&
-                  col.alpha === 0
-                ) &&
-                !(col.red === col.green && col.green === col.blue)
-              ) {
-                return [
-                  col.red / 255,
-                  col.green / 255,
-                  col.blue / 255,
-                  col.alpha / 255,
-                ];
-              }
-            }
-          }
-        }
-      }
-    } catch {
-      // Continue to fallback strategies
-    }
-
-    // 4. Quaternary: Check St.Settings accent_color property
-    try {
-      if (typeof St?.Settings?.get === 'function') {
-        const stSettings = St.Settings.get();
-        const accentEnum = stSettings.accent_color;
-        if (
-          accentEnum !== undefined &&
-          Object.hasOwn(ACCENT_ENUM_MAP, accentEnum)
-        ) {
-          return ACCENT_ENUM_MAP[accentEnum];
-        }
-      }
-    } catch {
-      // Continue to fallback strategies
-    }
-
-    // 5. Quinary: Check desktop interface GSettings key
-    try {
-      if (!Theme._interfaceSettings) {
-        const schemaSource = Gio.SettingsSchemaSource.get_default();
-        const schemaObj = schemaSource?.lookup(DESKTOP_INTERFACE_SCHEMA, true);
-        if (schemaObj) {
-          Theme._interfaceSettings = new Gio.Settings({
-            settings_schema: schemaObj,
-          });
-        }
-      }
-      const themeAccentColor =
-        Theme._interfaceSettings?.get_string(ACCENT_COLOR_KEY);
-      // Assert that this string is a valid key of ACCENT_COLOR_MAP
-      const colorKey = /** @type {keyof typeof ACCENT_COLOR_MAP} */ (
-        themeAccentColor
-      );
-      if (colorKey && Object.hasOwn(ACCENT_COLOR_MAP, colorKey)) {
-        return ACCENT_COLOR_MAP[colorKey];
-      }
-    } catch {
-      // Continue to final fallback
-    }
-
-    // Standard GNOME default accent color (Blue)
-    return ACCENT_COLOR_MAP.blue;
+    return (
+      getAccentFromThemeContext(contextWidget) ??
+      getAccentFromWidgetNode(contextWidget) ??
+      getAccentFromActiveToggle() ??
+      getAccentFromStSettings() ??
+      getAccentFromInterfaceSettings() ??
+      ACCENT_COLOR_MAP.blue
+    );
   }
 }

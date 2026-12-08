@@ -189,7 +189,9 @@ export const NlsQuickSettingsItem = GObject.registerClass(
           /** @type {Clutter.Event} */ event
         ) => {
           if (this._dragging) {
-            if (!(event.get_state() & Clutter.ModifierType.BUTTON1_MASK)) {
+            const primaryButtonMask =
+              event.get_state() & Clutter.ModifierType.BUTTON1_MASK;
+            if (primaryButtonMask === 0) {
               this._dragging = false;
               this._grab?.dismiss();
               this._grab = null;
@@ -461,7 +463,11 @@ export const NlsQuickSettingsItem = GObject.registerClass(
         GLib.Source.remove(this._writeTimeoutId);
         this._writeTimeoutId = null;
       }
-      if (this._pendingTemperature === null || !this._colorSettings) {
+      if (
+        this._pendingTemperature === null ||
+        this._pendingTemperature === undefined ||
+        !this._colorSettings
+      ) {
         return;
       }
 

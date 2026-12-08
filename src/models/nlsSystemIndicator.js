@@ -33,6 +33,64 @@ import { NlsQuickMenuToggle } from './nlsQuickMenuToggle.js';
 const MAX_REPLACE_RETRIES = 50;
 
 /**
+ * Hide a stock indicator or actor and keep it hidden whenever `notify::visible` flips true.
+ * Uses `connectObject` when available, otherwise falls back to `.connect()` and returns the signal ID.
+ *
+ * @param {any} target
+ * @param {object} owner
+ * @returns {number} Fallback signal ID, or `0` when bound via `connectObject`.
+ */
+function suppressVisibility(target, owner) {
+  target.visible = false;
+  const onVisibleChanged = () => {
+    if (target.visible) {
+      target.visible = false;
+    }
+  };
+  if (typeof target.connectObject === 'function') {
+    target.connectObject('notify::visible', onVisibleChanged, owner);
+    return 0;
+  }
+  return target.connect('notify::visible', onVisibleChanged);
+}
+
+/**
+ * Disconnect visibility-suppression signal handlers from a stock indicator or actor.
+ *
+ * @param {any} target
+ * @param {number} signalId
+ * @param {object} owner
+ */
+function disconnectVisibility(target, signalId, owner) {
+  if (!target) {
+    return;
+  }
+  if (typeof target.disconnectObject === 'function') {
+    target.disconnectObject(owner);
+  } else if (signalId) {
+    target.disconnect(signalId);
+  }
+}
+
+/**
+ * Restore prior visibility on a stock indicator or actor and call `_sync()` if present.
+ *
+ * @param {any} target
+ * @param {boolean | null | undefined} prevVisible
+ */
+function restoreVisibility(target, prevVisible) {
+  if (!target) {
+    return;
+  }
+  if (prevVisible !== null && prevVisible !== undefined) {
+    target.visible = prevVisible;
+  }
+  if (typeof target._sync === 'function') {
+    target._sync();
+  }
+}
+
+/**
  * @class NlsSystemIndicator
  * @brief System indicator that mounts the custom split-menu toggle button into the Quick Settings menu
  *        at the exact grid index of the default Night Light button, while suppressing the stock toggle.
@@ -74,90 +132,62 @@ export const NlsSystemIndicator = GObject.registerClass(
     }
 
     /**
+     * Place `this.quickToggle` into `stockParent` at `stockIndex`, detaching from any prior parent.
+     *
+     * @param {any} stockParent
+     * @param {number} stockIndex
+     */
+    _mountToggleAt(stockParent, stockIndex) {
+      if (!this.quickToggle) {
+        return;
+      }
+      const currentParent = this.quickToggle.get_parent();
+      if (currentParent === stockParent) {
+        stockParent.set_child_at_index(this.quickToggle, stockIndex);
+        return;
+      }
+      if (currentParent) {
+        currentParent.remove_child(this.quickToggle);
+      }
+      stockParent.insert_child_at_index(this.quickToggle, stockIndex);
+    }
+
+    /**
      * Perform a single non-retrying attempt to locate and replace the stock night light toggle.
      * @returns {boolean} true if successful, false if stock toggle is not yet available.
      */
     _attemptReplaceOnce() {
       const quickSettings = Main.panel.statusArea?.quickSettings;
       const stockNightLight = quickSettings?._nightLight;
+      const stockActor = stockNightLight?.quickSettingsItems?.[0];
+      const stockParent = stockActor?.get_parent();
 
-      if (stockNightLight) {
-        const stockActor = stockNightLight.quickSettingsItems?.[0];
-        const stockParent = stockActor?.get_parent();
-
-        if (stockActor && stockParent) {
-          const children = stockParent.get_children();
-          const stockIndex = children.indexOf(stockActor);
-
-          if (stockIndex !== -1 && this.quickToggle) {
-            this._stockNightLight = stockNightLight;
-            this._stockActor = stockActor;
-            this._stockParent = stockParent;
-
-            this._prevStockVisible = stockNightLight.visible;
-            this._prevActorVisible = stockActor.visible;
-
-            stockNightLight.visible = false;
-            stockActor.visible = false;
-
-            if (typeof stockNightLight.connectObject === 'function') {
-              stockNightLight.connectObject(
-                'notify::visible',
-                () => {
-                  if (stockNightLight.visible) {
-                    stockNightLight.visible = false;
-                  }
-                },
-                this
-              );
-            } else {
-              this._stockVisibleSignalId = stockNightLight.connect(
-                'notify::visible',
-                () => {
-                  if (stockNightLight.visible) {
-                    stockNightLight.visible = false;
-                  }
-                }
-              );
-            }
-
-            if (typeof stockActor.connectObject === 'function') {
-              stockActor.connectObject(
-                'notify::visible',
-                () => {
-                  if (stockActor.visible) {
-                    stockActor.visible = false;
-                  }
-                },
-                this
-              );
-            } else {
-              this._stockActorVisibleSignalId = stockActor.connect(
-                'notify::visible',
-                () => {
-                  if (stockActor.visible) {
-                    stockActor.visible = false;
-                  }
-                }
-              );
-            }
-
-            const currentParent = this.quickToggle.get_parent();
-            if (currentParent === stockParent) {
-              stockParent.set_child_at_index(this.quickToggle, stockIndex);
-            } else {
-              if (currentParent) {
-                currentParent.remove_child(this.quickToggle);
-              }
-              stockParent.insert_child_at_index(this.quickToggle, stockIndex);
-            }
-
-            return true;
-          }
-        }
+      if (
+        !stockNightLight ||
+        !stockActor ||
+        !stockParent ||
+        !this.quickToggle
+      ) {
+        return false;
       }
 
-      return false;
+      const stockIndex = stockParent.get_children().indexOf(stockActor);
+      if (stockIndex === -1) {
+        return false;
+      }
+
+      this._stockNightLight = stockNightLight;
+      this._stockActor = stockActor;
+      this._stockParent = stockParent;
+
+      this._prevStockVisible = stockNightLight.visible;
+      this._prevActorVisible = stockActor.visible;
+
+      this._stockVisibleSignalId = suppressVisibility(stockNightLight, this);
+      this._stockActorVisibleSignalId = suppressVisibility(stockActor, this);
+
+      this._mountToggleAt(stockParent, stockIndex);
+      return true;
     }
 
     /**
@@ -199,53 +229,36 @@ export const NlsSystemIndicator = GObject.registerClass(
         this._initId = 0;
       }
 
-      if (this._stockNightLight) {
-        if (typeof this._stockNightLight.disconnectObject === 'function') {
-          this._stockNightLight.disconnectObject(this);
-        } else if (this._stockVisibleSignalId) {
-          this._stockNightLight.disconnect(this._stockVisibleSignalId);
-          this._stockVisibleSignalId = 0;
-        }
-      }
+      disconnectVisibility(
+        this._stockNightLight,
+        this._stockVisibleSignalId ?? 0,
+        this
+      );
+      this._stockVisibleSignalId = 0;
 
-      if (this._stockActor) {
-        if (typeof this._stockActor.disconnectObject === 'function') {
-          this._stockActor.disconnectObject(this);
-        } else if (this._stockActorVisibleSignalId) {
-          this._stockActor.disconnect(this._stockActorVisibleSignalId);
-          this._stockActorVisibleSignalId = 0;
-        }
-      }
+      disconnectVisibility(
+        this._stockActor,
+        this._stockActorVisibleSignalId ?? 0,
+        this
+      );
+      this._stockActorVisibleSignalId = 0;
 
-      if (this._stockActor) {
-        if (this._prevActorVisible !== null) {
-          this._stockActor.visible = this._prevActorVisible;
-        }
-        if (typeof this._stockActor._sync === 'function') {
-          this._stockActor._sync();
-        }
-      }
-
-      if (this._stockNightLight) {
-        if (this._prevStockVisible !== null) {
-          this._stockNightLight.visible = this._prevStockVisible;
-        }
-        if (typeof this._stockNightLight._sync === 'function') {
-          this._stockNightLight._sync();
-        }
-      }
+      restoreVisibility(this._stockActor, this._prevActorVisible);
+      restoreVisibility(this._stockNightLight, this._prevStockVisible);
 
       this._stockNightLight = null;
       this._stockActor = null;
       this._prevStockVisible = null;
       this._prevActorVisible = null;
 
-      if (this._stockParent && this.quickToggle) {
-        if (this.quickToggle.get_parent() === this._stockParent) {
-          this._stockParent.remove_child(this.quickToggle);
-        }
-        this._stockParent = null;
+      if (
+        this._stockParent &&
+        this.quickToggle &&
+        this.quickToggle.get_parent() === this._stockParent
+      ) {
+        this._stockParent.remove_child(this.quickToggle);
       }
+      this._stockParent = null;
 
       this.quickSettingsItems.forEach((item) => item.destroy());
       this.quickSettingsItems.splice(0);
