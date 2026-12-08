@@ -62,4 +62,3 @@ jobs:
 
           Install via:
           \`gnome-extensions install ${UUID}.zip\`"
-
