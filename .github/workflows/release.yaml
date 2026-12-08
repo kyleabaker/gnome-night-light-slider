@@ -36,7 +36,7 @@ jobs:
         run: npm test
 
       - name: Package Extension
-        run: make -f tools/Makefile package
+        run: make -f tools/Makefile ci
 
       - name: Get UUID and Version
         id: meta
