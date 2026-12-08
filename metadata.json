@@ -6,5 +6,5 @@
   "gettext-domain": "gnome-night-light-slider",
   "settings-schema": "org.gnome.shell.extensions.com.github.kyleabaker.gnome-night-light-slider",
   "shell-version": ["49", "50", "51"],
-  "version": "2.0.1"
+  "version-name": "2.0.1"
 }
