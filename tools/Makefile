@@ -1,14 +1,14 @@
-# Makefile for GNOME Night Light Slider Extension
+# Unified Makefile for GNOME Shell Extensions
 #
 # Usage:
-#   make -f tools/Makefile          # Builds the zip package (default)
-#   make -f tools/Makefile ci       # Non-mutating CI check, lint, and zip build
-#   make -f tools/Makefile install  # Builds and installs the extension
+#   make -f tools/Makefile              # Full local verify, package, and smoke check (default)
+#   make -f tools/Makefile package      # Clean, compile schemas, and zip only (used by CI)
+#   make -f tools/Makefile integration  # Compile schemas and run integration tests
+#   make -f tools/Makefile install      # Verify, package, install, and enable locally
 #
-# Note: This Makefile expects to be run from the project root directory.
+# Note: Run from the project root directory.
 
 SHELL := /bin/bash
-.ONESHELL:
 .DELETE_ON_ERROR:
 MAKEFLAGS += --warn-undefined-variables
 MAKEFLAGS += --no-builtin-rules
@@ -17,120 +17,149 @@ MAKEFLAGS += --no-builtin-rules
 # Configuration
 # ---------------------------
 
-# Commands
 NPM := npm
 JQ := jq
 GLIB_COMPILE_SCHEMAS := glib-compile-schemas
 ZIP := zip
 GNOME_EXTENSIONS := gnome-extensions
 
-# Files and Directories
 METADATA := metadata.json
 DIST_DIR := ./dist
 SCHEMAS_DIR := schemas
-DIST_FILES := schemas src extension.js LICENSE metadata.json prefs.js stylesheet.css
+SMOKE_TEST := ./tools/smoke-test
 
-# Colors for logging
+REQUIRED_FILES := metadata.json extension.js LICENSE
+OPTIONAL_FILES := prefs.js stylesheet.css schemas src icons locale
+
 BLUE := \033[1;34m
 YELLOW := \033[1;33m
 RED := \033[1;31m
 NC := \033[0m
 
-# Helper functions
+# Strict UUID validation pattern (prevents shell/option/path injection)
+UUID_REGEX := ^[A-Za-z0-9_][A-Za-z0-9._-]*@[A-Za-z0-9][A-Za-z0-9._-]*$$
+
 define log_info
-    echo -e '$(BLUE)[INFO]$(NC) $1'
+printf '$(BLUE)[INFO]$(NC) %s\n' "$(1)"
 endef
 
 define log_warn
-    echo -e '$(YELLOW)[WARN]$(NC) $1'
+printf '$(YELLOW)[WARN]$(NC) %s\n' "$(1)"
 endef
 
 define log_error
-    echo -e '$(RED)[ERROR]$(NC) $1'
+printf '$(RED)[ERROR]$(NC) %s\n' "$(1)" >&2
 endef
 
-# Read UUID from metadata.json (evaluated lazily)
-UUID = $(shell $(JQ) -r .uuid $(METADATA))
-ZIPNAME = $(UUID).zip
-ZIP_PATH = $(DIST_DIR)/$(ZIPNAME)
+read_valid_uuid = uuid="$$($(JQ) -r '.uuid // empty' "$(METADATA)")"; if [[ ! "$$uuid" =~ $(UUID_REGEX) ]]; then $(call log_error,Invalid extension UUID in $(METADATA): $$uuid); exit 1; fi
 
 # ---------------------------
 # Targets
 # ---------------------------
 
-.PHONY: all check format format-check lint schemas clean build zip ci install
+.PHONY: all check clean format format-check lint test integration schemas build package smoke zip install
 
 all: zip
 
-# Check required commands
+# Check required build commands and validate metadata UUID
 check:
-	@for cmd in $(NPM) $(JQ) $(GLIB_COMPILE_SCHEMAS) $(ZIP) $(GNOME_EXTENSIONS); do \
-		command -v $$cmd >/dev/null 2>&1 || { $(call log_error, "$$cmd is required but not installed."); exit 1; }; \
-	done
+	@set -euo pipefail; \
+	for cmd in $(NPM) $(JQ) $(GLIB_COMPILE_SCHEMAS) $(ZIP); do \
+		command -v "$$cmd" >/dev/null 2>&1 || { $(call log_error,$$cmd is required but not installed.); exit 1; }; \
+	done; \
+	$(read_valid_uuid)
 
-# Format code (mutates source files)
+# Clean dist folder
+clean:
+	@$(call log_info,Clearing dist folder...)
+	rm -rf "$(DIST_DIR)"
+
+# Format code in-place (explicit mutating developer target)
 format: check
-	@$(call log_info, "Formatting code...")
+	@$(call log_info,Formatting code...)
 	$(NPM) run format
 
 # Check code formatting without mutating files
 format-check: check
-	@$(call log_info, "Checking code formatting...")
+	@$(call log_info,Checking code formatting...)
 	$(NPM) run format:check
 
-# Lint code
-lint: check
-	@$(call log_info, "Running lint...")
+# Run linter (non-mutating)
+lint: format-check
+	@$(call log_info,Running lint...)
 	$(NPM) run lint
 
-# Compile schemas
+# Run unit and fuzz tests
+test: lint
+	@$(call log_info,Running unit tests...)
+	$(NPM) test
+	@$(call log_info,Running fuzz tests...)
+	$(NPM) run test:fuzz
+
+# Run GJS / headless GNOME Shell compositor integration tests
+integration: schemas
+	@$(call log_info,Running integration tests...)
+	$(NPM) run test:integration
+
+# Validate and compile schemas
 schemas: check
-	@if [ -d "$(SCHEMAS_DIR)" ]; then \
-		$(call log_info, "Compiling schemas..."); \
-		$(GLIB_COMPILE_SCHEMAS) "$(SCHEMAS_DIR)/"; \
+	@set -euo pipefail; \
+	if [[ -d "$(SCHEMAS_DIR)" ]]; then \
+		$(call log_info,Compiling schemas...); \
+		$(GLIB_COMPILE_SCHEMAS) --strict "$(SCHEMAS_DIR)/"; \
 	fi
 
-# Clean dist folder
-clean:
-	@$(call log_info, "Clearing dist folder...")
-	rm -rf "$(DIST_DIR)"
-
-define stage_dist
-	@$(call log_info, Preparing dist folder...)
-	mkdir -p "$(DIST_DIR)"
-	@for path in $(DIST_FILES); do \
-		if [ -e "$$path" ]; then \
+# Prepare dist folder (packaging only)
+build: clean schemas
+	@$(call log_info,Preparing dist folder...)
+	@set -euo pipefail; \
+	mkdir -p "$(DIST_DIR)"; \
+	for path in $(REQUIRED_FILES); do \
+		if [[ -e "$$path" ]]; then \
 			cp -r "$$path" "$(DIST_DIR)/$$path"; \
-			$(call log_info, Copied $$path to $(DIST_DIR)/$$path); \
+			$(call log_info,Copied $$path to $(DIST_DIR)/$$path); \
 		else \
-			$(call log_warn, $$path does not exist, skipping.); \
-		fi \
+			$(call log_error,Required bundle path $$path does not exist.); \
+			exit 1; \
+		fi; \
+	done; \
+	for path in $(OPTIONAL_FILES); do \
+		if [[ -e "$$path" ]]; then \
+			cp -r "$$path" "$(DIST_DIR)/$$path"; \
+			$(call log_info,Copied $$path to $(DIST_DIR)/$$path); \
+		fi; \
 	done
-endef
 
-define create_zip
-	@$(call log_info, "Creating zip package...")
-	(cd "$(DIST_DIR)" && $(ZIP) -r "$(ZIPNAME)" . >/dev/null)
-	@$(call log_info, "Packaged as: $(ZIP_PATH)")
-endef
+# Create zip package without re-running lint/test (used by CI)
+package: build
+	@$(call log_info,Creating zip package...)
+	@set -euo pipefail; \
+	$(read_valid_uuid); \
+	zipname="$${uuid}.zip"; \
+	(cd "$(DIST_DIR)" && rm -f schemas/gschemas.compiled && $(ZIP) -r "./$${zipname}" . -x "*.zip" "*.compiled" >/dev/null); \
+	$(call log_info,Packaged as: $(DIST_DIR)/$${zipname})
 
-# Prepare dist folder (local developer build: auto-formats before linting)
-build: format lint schemas clean
-	$(stage_dist)
+# Run bundle smoke checks if ./tools/smoke-test is present
+smoke: package
+	@set -euo pipefail; \
+	if [[ -x "$(SMOKE_TEST)" ]]; then \
+		$(call log_info,Running bundle smoke checks...); \
+		"$(SMOKE_TEST)" --check-bundle; \
+	else \
+		$(call log_info,Skipping smoke checks - $(SMOKE_TEST) not found); \
+	fi
 
-# Create zip package
-zip: build
-	$(create_zip)
+# Full local verification, packaging, and smoke check
+zip: test smoke
 
-# Non-mutating CI target: checks formatting, lints, compiles schemas, and builds zip
-ci: format-check lint schemas clean
-	$(stage_dist)
-	$(create_zip)
-
-# Install and enable extension
+# Install and enable extension locally
 install: zip
-	@$(call log_info, "Installing GNOME extension...")
-	$(GNOME_EXTENSIONS) install "$(ZIP_PATH)" --force
-	@$(call log_info, "Enabling GNOME extension...")
-	$(GNOME_EXTENSIONS) enable "$(UUID)"
-	@$(call log_info, "Build and install complete. Please restart GNOME Shell (Alt+F2, r) or log out/in.")
+	@set -euo pipefail; \
+	command -v $(GNOME_EXTENSIONS) >/dev/null 2>&1 || { $(call log_error,$(GNOME_EXTENSIONS) is required for installation.); exit 1; }; \
+	$(read_valid_uuid); \
+	zip_path="$(DIST_DIR)/$${uuid}.zip"; \
+	$(call log_info,Installing GNOME extension...); \
+	$(GNOME_EXTENSIONS) install --force "$$zip_path"; \
+	$(call log_info,Enabling GNOME extension...); \
+	$(GNOME_EXTENSIONS) enable "$$uuid"; \
+	$(call log_info,Build and install complete. Log out and back in to reload GNOME Shell.)
