@@ -1,10 +1,10 @@
 {
   "name": "Night Light Slider",
   "description": "Add a slider for Night Light temperature to the Quick Settings menu.",
-  "url": "https://github.com/kyleabaker/gnome-night-light-slider",
-  "uuid": "gnome-night-light-slider@kyleabaker.github.com",
   "gettext-domain": "gnome-night-light-slider",
   "settings-schema": "org.gnome.shell.extensions.com.github.kyleabaker.gnome-night-light-slider",
   "shell-version": ["49", "50", "51"],
+  "url": "https://github.com/kyleabaker/gnome-night-light-slider",
+  "uuid": "gnome-night-light-slider@kyleabaker.github.com",
   "version-name": "2.0.1"
 }

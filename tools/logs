@@ -1,4 +1,5 @@
 #!/bin/bash
+set -euo pipefail
 
 # Check if the Gnome Shell extension is enabled or not, and why.
 gnome-extensions info gnome-night-light-slider@kyleabaker.github.com

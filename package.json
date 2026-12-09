@@ -6,6 +6,8 @@
   "type": "module",
   "scripts": {
     "test": "gjs -m tests/fuzz-pure-modules.js",
+    "test:fuzz": "echo 'No fuzz tests defined yet.'",
+    "test:integration": "echo 'No integration tests defined yet.'",
     "typecheck": "tsc -p jsconfig.json --noEmit",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
